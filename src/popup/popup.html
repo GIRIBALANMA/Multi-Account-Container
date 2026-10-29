@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Account Containers</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <img class="logo-icon" src="../icons/icon32.png" alt="Logo" width="20" height="20">
+      <span class="brand-name">Containers</span>
+    </div>
+    <button id="btn-options" class="icon-btn" title="Settings" aria-label="Settings">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+    </button>
+  </header>
+
+  <section id="active-tab-section" class="active-tab-card">
+    <div class="active-tab-header">
+      <span class="meta-label">Active Tab</span>
+      <div class="tab-action-links">
+        <button id="btn-reopen-site" class="link-btn" title="Open this URL in another container">Open in...</button>
+        <button id="btn-move-tab" class="link-btn" title="Move this tab to another container" disabled>Move...</button>
+      </div>
+    </div>
+    <div id="active-tab-status" class="status-pill">
+      <span class="status-dot"></span>
+      <span class="status-text">Default (No container)</span>
+    </div>
+  </section>
+
+  <section class="containers-section">
+    <div class="section-top">
+      <span class="meta-label">Containers</span>
+      <button id="btn-show-create" class="add-btn">+ New</button>
+    </div>
+
+    <!-- Minimal Custom Name Creator -->
+    <div id="create-form-container" class="create-card hidden">
+      <form id="form-create">
+        <div class="input-wrap">
+          <input type="text" id="create-name" placeholder="Container name (e.g. Work, Twitter)..." maxlength="32" autocomplete="off" required />
+          <button type="submit" class="submit-pill-btn" title="Create container">Create</button>
+        </div>
+
+        <!-- Color Swatches Row (Replaces dropdown) -->
+        <div class="picker-group">
+          <label class="picker-label">Color</label>
+          <div id="color-swatches" class="swatch-row"></div>
+        </div>
+
+        <!-- Icon Picker Row (Replaces dropdown) -->
+        <div class="picker-group">
+          <label class="picker-label">Icon</label>
+          <div id="icon-swatches" class="icon-row"></div>
+        </div>
+
+        <!-- Hidden native selects for backward compatibility -->
+        <select id="create-color" class="sr-only" aria-label="Color">
+          <option value="blue">Blue</option>
+          <option value="cyan">Cyan</option>
+          <option value="green">Green</option>
+          <option value="yellow">Yellow</option>
+          <option value="orange">Orange</option>
+          <option value="red">Red</option>
+          <option value="pink">Pink</option>
+          <option value="purple">Purple</option>
+          <option value="grey">Grey</option>
+        </select>
+        <select id="create-icon" class="sr-only" aria-label="Icon">
+          <option value="briefcase">💼 Briefcase</option>
+          <option value="cart">🛒 Cart</option>
+          <option value="dollar">💲 Dollar</option>
+          <option value="fingerprint">🔒 Fingerprint</option>
+          <option value="gift">🎁 Gift</option>
+          <option value="vacation">✈️ Vacation</option>
+          <option value="tree">🌲 Tree</option>
+          <option value="circle">⚪ Circle</option>
+        </select>
+
+        <div class="form-footer">
+          <button type="button" id="btn-cancel-create" class="cancel-link">Cancel</button>
+        </div>
+        <div id="create-error" class="form-error"></div>
+      </form>
+    </div>
+
+    <ul id="containers-list" class="container-rows" role="list">
+      <!-- Populated dynamically via textContent in JS -->
+    </ul>
+  </section>
+
+  <!-- In-Popup Action Picker Modal (replaces browser prompt) -->
+  <div id="action-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-title" class="modal-title">Select Container</h3>
+        <button id="modal-close" class="modal-close-btn" aria-label="Close">&times;</button>
+      </div>
+      <p id="modal-subtitle" class="modal-subtitle"></p>
+      <div id="modal-container-list" class="modal-list" role="menu"></div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

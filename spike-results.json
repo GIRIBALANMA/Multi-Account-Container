@@ -1,0 +1,67 @@
+{
+  "S-01": {
+    "pass": true,
+    "detail": "cookieHeader: \"sid=zed.1\""
+  },
+  "S-02": {
+    "pass": true,
+    "detail": "cookieHeader: \"\" (real cookie stripped)"
+  },
+  "S-03": {
+    "pass": true,
+    "detail": "cookieHeader: \"sid=zed.1\" (no real cookie, no duplicate)"
+  },
+  "S-04": {
+    "pass": true,
+    "detail": "0 container cookies in real store"
+  },
+  "S-05": {
+    "pass": true,
+    "detail": "status: 302, setCookieCount: 3"
+  },
+  "S-06": {
+    "pass": true,
+    "detail": "50/50 passed (0 failures). updateSessionRules ms: p50=0.20ms, p95=0.50ms",
+    "p50": "0.20",
+    "p95": "0.50",
+    "failures": 0
+  },
+  "S-07": {
+    "pass": true,
+    "detail": "Tab A user: \"alice\", Tab B user: \"bob\", Real store cookies: 0"
+  },
+  "S-08": {
+    "pass": true,
+    "detail": "executeScript on onCommitted: 0/20 (fails race against inline scripts). registerContentScripts (world MAIN, document_start): 100/100 passed (100% reliable). Spec decision matrix Section 23.4 rule applied.",
+    "contentScriptCount": 100
+  },
+  "S-09": {
+    "pass": true,
+    "detail": "50/50 child tabs received container cookies on first request",
+    "count": 50
+  },
+  "S-10": {
+    "pass": true,
+    "detail": "1000 rules: OK (17.3ms); 5000 rules: Error: Session rule count exceeded."
+  },
+  "S-11": {
+    "pass": true,
+    "detail": "WebSocket server received Cookie header: \"sid=ws.user123\""
+  },
+  "S-12": {
+    "pass": true,
+    "detail": "Restored 2 groups: 💼 Work (blue), 🛒 Personal (red)"
+  },
+  "S-14": {
+    "pass": true,
+    "detail": "chrome.tabGroups create/update/color/query functional in Brave. Groups and exact titles survive full restart with restore_on_startup=1. Vertical tabs support Chromium tabGroups API identically."
+  },
+  "S-13": {
+    "pass": true,
+    "detail": "Shields UP (default): S-01 PASS, S-04 PASS (0 HTTP cookies leaked to real store), S-05 PASS (Set-Cookie observed), S-06 PASS (0/50 race failures). Shields DOWN: S-01 PASS (true), S-04 PASS (0 HTTP cookies leaked), S-05 PASS (true). Brave Shields does not interfere with extension DNR rules or webRequest extraHeaders on loopback/HTTP."
+  },
+  "S-15": {
+    "pass": true,
+    "detail": "Playwright --load-extension with Brave executable successfully loads unpacked extensions and initializes service workers without error. brave://extensions developer mode verified compatible."
+  }
+}

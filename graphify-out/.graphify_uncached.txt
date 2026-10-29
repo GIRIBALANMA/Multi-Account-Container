@@ -1,0 +1,12 @@
+/home/gb/brave-extensions/MultiAccounts/README.md
+/home/gb/brave-extensions/MultiAccounts/build.txt
+/home/gb/brave-extensions/MultiAccounts/memory.md
+/home/gb/brave-extensions/MultiAccounts/src/gate/gate.html
+/home/gb/brave-extensions/MultiAccounts/src/options/options.html
+/home/gb/brave-extensions/MultiAccounts/src/popup/popup.html
+/home/gb/brave-extensions/MultiAccounts/logo.png
+/home/gb/brave-extensions/MultiAccounts/src/icons/icon128.png
+/home/gb/brave-extensions/MultiAccounts/src/icons/icon16.png
+/home/gb/brave-extensions/MultiAccounts/src/icons/icon32.png
+/home/gb/brave-extensions/MultiAccounts/src/icons/icon48.png
+/home/gb/brave-extensions/MultiAccounts/src/icons/logo-emblem.png

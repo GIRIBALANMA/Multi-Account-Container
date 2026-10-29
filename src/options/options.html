@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Account Containers - Settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="layout">
+    <header class="page-header">
+      <div class="brand">
+        <img class="brand-icon" src="../icons/icon48.png" alt="Logo" width="28" height="28">
+        <h1>Account Containers Settings</h1>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="card">
+        <h2>Create Container</h2>
+        <p class="section-desc">Create a new isolated container with a custom name, color, and icon.</p>
+        <form id="create-container-form" class="create-container-bar">
+          <input type="text" id="new-container-name" placeholder="Custom container name (e.g. Work, Twitter, Dev)..." maxlength="32" autocomplete="off" required />
+          <select id="new-container-color" class="select-inline" aria-label="Color">
+            <option value="blue">Blue</option>
+            <option value="cyan">Cyan</option>
+            <option value="green">Green</option>
+            <option value="yellow">Yellow</option>
+            <option value="orange">Orange</option>
+            <option value="red">Red</option>
+            <option value="pink">Pink</option>
+            <option value="purple">Purple</option>
+            <option value="grey">Grey</option>
+          </select>
+          <select id="new-container-icon" class="select-inline" aria-label="Icon">
+            <option value="briefcase">💼 Briefcase</option>
+            <option value="cart">🛒 Cart</option>
+            <option value="dollar">💲 Dollar</option>
+            <option value="fingerprint">🔒 Fingerprint</option>
+            <option value="gift">🎁 Gift</option>
+            <option value="vacation">✈️ Vacation</option>
+            <option value="tree">🌲 Tree</option>
+            <option value="circle">⚪ Circle</option>
+          </select>
+          <button type="submit" class="btn btn-primary">+ Create</button>
+        </form>
+        <span id="create-status" class="status-msg"></span>
+      </section>
+
+      <section class="card">
+        <h2>Manage Containers</h2>
+        <p class="section-desc">Rename, change appearance, clear cached logins, or delete containers.</p>
+        <div id="containers-table-container">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Container</th>
+                <th>Color</th>
+                <th>Icon</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="containers-tbody">
+              <!-- Populated dynamically via textContent -->
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Browser & Storage Settings</h2>
+        <p class="section-desc">Configure container isolation and persistence behaviors.</p>
+        <form id="settings-form">
+          <div class="setting-item">
+            <label class="checkbox-label">
+              <input type="checkbox" id="setting-persist-session-cookies" checked />
+              <span class="setting-title">Persist Session Cookies</span>
+            </label>
+            <p class="setting-desc">Keeps cookies with no expiration date across browser restarts so logins survive closing the browser (D10).</p>
+          </div>
+
+          <div class="setting-item">
+            <label class="checkbox-label">
+              <input type="checkbox" id="setting-block-service-workers" checked />
+              <span class="setting-title">Block Service Workers in Containers</span>
+            </label>
+            <p class="setting-desc">Chromium service workers are shared globally per origin and cannot be partitioned per tab. Blocking them prevents credential leakage across containers (7.5).</p>
+          </div>
+
+          <div class="setting-item">
+            <label class="checkbox-label">
+              <input type="checkbox" id="setting-strict-cache" />
+              <span class="setting-title">Strict HTTP Cache (Bypass Shared Cache)</span>
+            </label>
+            <p class="setting-desc">Adds Cache-Control: no-cache to container requests so tabs do not reuse cached authenticated responses from other containers. May slightly increase network usage (7.6).</p>
+          </div>
+
+          <div class="setting-item">
+            <label class="checkbox-label">
+              <input type="checkbox" id="setting-inpage-indicator" checked />
+              <span class="setting-title">In-Page Color Line & Hover Pill</span>
+            </label>
+            <p class="setting-desc">Displays a subtle top color bar and an on-hover container pill inside container tabs so you can identify them without separate tab group buttons.</p>
+          </div>
+
+          <div class="setting-item">
+            <label class="checkbox-label">
+              <input type="checkbox" id="setting-use-tabgroups" />
+              <span class="setting-title">Create Browser Tab Groups (Header buttons in tab bar)</span>
+            </label>
+            <p class="setting-desc">When disabled, tabs stay as normal standalone tabs with no extra "empty tab button" in your vertical tab bar.</p>
+          </div>
+
+          <div class="form-footer">
+            <button type="submit" class="btn btn-primary">Save Settings</button>
+            <span id="save-status" class="status-msg"></span>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

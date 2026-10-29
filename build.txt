@@ -1,0 +1,2213 @@
+================================================================================
+MULTI-ACCOUNT CONTAINER EXTENSION - BUILD SPECIFICATION
+================================================================================
+Goal
+  Let a user stay logged into several accounts of the SAME website at the same
+  time, in the SAME browser window, each account living in its own isolated
+  "container". Containers must keep their identity and their logins after the
+  browser is closed and reopened.
+
+Status of this document
+  Design spec v2 (builder-ready). Written to be executed by an AI coding agent:
+  START WITH PART 0 (builder protocol, locked decisions, invariants), then use
+  the task list in section 24 as the work queue. Sections 18-26 (Part B) are
+  the executable contracts and win over sections 1-17 where they overlap.
+  Items marked [VERIFY] are assumptions about browser behaviour that are
+  turned into facts by the spike tests S-01..S-12 (section 23). Do not skip the
+  spike: the Chromium design depends on it. Sections 22 and 23 contain TESTED
+  reference code (19 passing unit tests) to copy verbatim.
+
+Contents
+   Part 0  Builder protocol: rules, locked decisions, invariants  (READ FIRST)
+   1. Requirements
+   2. Feasibility and strategy
+   3. Tech stack and tooling
+   4. Repository layout
+   5. Architecture
+   6. Data model and persistence (restart survival)
+   7. Chromium isolation engine (cookies, JS storage, caches)
+   8. Firefox adapter
+   9. Execution flows
+  10. Manifests and permissions
+  11. UI specification
+  12. Security and privacy
+  13. Edge cases and known limitations
+  14. Build plan (phases and acceptance criteria)
+  15. Test plan
+  16. Packaging and publishing
+  17. Fallback options
+   -- Part B: executable contracts --
+  18. Constants, storage keys, naming
+  19. Module contracts
+  20. Message protocol
+  21. Algorithms
+  22. Reference implementations (tested code)
+  23. Phase 0 spike (S-01..S-12) and decision matrix
+  24. Task list (work queue)
+  25. Debugging playbook
+  26. Self-review checklist and memory.md template
+
+
+================================================================================
+PART 0 - BUILDER PROTOCOL (READ THIS FIRST, BEFORE ANY CODE)
+================================================================================
+This spec is written to be executed by an AI coding agent. It optimizes for
+(a) no ambiguity, (b) verifiable progress, (c) no invented browser behaviour.
+
+0.1 READING ORDER
+  1. Part 0 (this part)                     - rules, decisions, invariants
+  2. Sections 1-2                           - what we build and why
+  3. Section 24 (TASK LIST)                 - your work queue, in order
+  4. Sections 18-23, 25                     - contracts, algorithms, reference
+                                               code, spike, debugging playbook
+  5. Sections 3-17                          - background and design detail;
+                                               open only when a task cites it
+  Never start coding from section 7 alone: it is design intent. Sections 18-24
+  are the executable contract.
+
+0.2 HARD RULES FOR THE BUILDER
+  R1  Work in the order of section 24, ONE task at a time. Do not start a task
+      until the tests of its dependencies pass.
+  R2  Never invent browser API behaviour. Everything marked [VERIFY] is
+      UNKNOWN until its spike test (S-xx, section 23) passes in a real
+      browser. Record every result in memory.md ("Verified facts").
+  R3  After every task run `npm test` (and the task's own DoD commands) and
+      report the real result. NEVER write "done" without a run. If you cannot
+      run something (no browser available), say so explicitly and mark the task
+      "implemented, NOT verified". Unverified work blocks dependent tasks.
+  R4  Start from the reference implementations in section 22 (cookie jar, DNR
+      rule builder, test server). They are tested. Copy them verbatim into the
+      paths given, then extend with tests. Do not rewrite them from scratch.
+  R5  Stay inside the current task and scope tier (0.4). No extra features,
+      no extra permissions. Propose extras at the end, do not implement them.
+  R6  Security rules are non-negotiable: no eval / new Function, no remote
+      code, no inline scripts or inline event handlers, no innerHTML with
+      user-controlled text (container names are user input: use textContent),
+      no network requests from the extension, no logging of cookie values.
+  R7  Browser-specific code lives ONLY in adapters. Core, UI and tests call the
+      IsolationAdapter interface (section 19). Use the shim
+      `const api = typeof browser !== 'undefined' ? browser : chrome;`.
+  R8  MV3 service worker is stateless: every event handler starts with
+      `await ensureReady()` (section 21.1) and persists state before returning.
+      Never keep required state only in module variables.
+  R9  Register ALL event listeners synchronously at the top level of
+      background.js (not inside async functions, promises or callbacks).
+  R10 Isolation invariants I1-I8 (0.5) must always hold. A failing invariant
+      test is a blocker: stop and fix before anything else.
+  R11 If observed behaviour contradicts this spec, STOP. Report: what the spec
+      says, what you observed (with the exact command/output), and a proposed
+      spec correction. Do not silently work around it.
+  R12 Keep memory.md (repo root) current: read it at session start, update it
+      after each task (template in section 26). It is your only memory
+      between sessions.
+  R13 Ask the user only for decisions NOT covered by 0.3. Batch questions.
+      If a decision is covered by 0.3, follow it even if you prefer otherwise.
+  R14 Prefer small, reviewable changes. One task = one coherent change set
+      with its tests. Do not reformat unrelated files.
+
+0.3 LOCKED DECISIONS (do not re-open without evidence, see R11)
+  D1  Manifest V3 for both browsers. Targets: Chromium 120+ (Chrome, Edge,
+      Brave), Firefox 128+. Raise a minimum only with spike evidence.
+  D2  Language: JavaScript (ES2022 modules) with JSDoc type comments. No
+      TypeScript in v0.1.
+  D3  Bundler: esbuild, format "iife", target es2022, one bundle per entry
+      (background, popup, options, bridge, shim-main, gate). Same bundle code
+      for both browsers; only the manifest differs. Runtime dependencies:
+      none in v0.1 (optional later: tldts, bundled, for public-suffix check).
+  D4  Tests: Node built-in test runner (`node --test`) for unit tests;
+      Playwright (dev dependency) for browser e2e. No Jest or Vitest.
+  D5  Container id: "c_" + 8 lowercase hex chars from crypto.getRandomValues.
+      Never reused after deletion.
+  D6  Container name: trimmed, 1-32 chars, unique case-insensitively.
+      Violations -> error NAME_TAKEN / BAD_REQUEST. Max 32 containers.
+  D7  Canonical colors: blue, cyan, green, yellow, orange, red, pink, purple,
+      grey. Firefox mapping: cyan->turquoise, grey->toolbar, others identical.
+  D8  Canonical icons (keys) and Chromium group-title emoji:
+        briefcase->"\uD83D\uDCBC"  fingerprint->"\uD83D\uDD12"
+        cart->"\uD83D\uDED2"       dollar->"\uD83D\uDCB2"
+        gift->"\uD83C\uDF81"       vacation->"\u2708\uFE0F"
+        tree->"\uD83C\uDF33"       circle->"\u26AA"
+      Firefox uses the same key as its icon name.
+  D9  Chromium binding: one tab group per container per window. Group title is
+      exactly `${emoji} ${name}`; group color is the container color. Because
+      names are unique (D6), restart recovery matches groups by exact title.
+  D10 Session cookies (no expiry) are persisted in the jar by default
+      (setting persistSessionCookies = true).
+  D11 Durable data only in storage.local; rebuildable caches in
+      storage.session. Key names are fixed in section 18.
+  D12 Chromium: service workers are blocked inside containers by default
+      (section 7.5). Firefox: not needed (native isolation).
+  D13 Chromium cookie strategy: "Strategy B" (per-tab DNR session rules)
+      is primary IF the spike passes; otherwise follow the decision matrix in
+      section 23. Record the outcome in memory.md under "Decisions".
+  D14 The cookie header for a rule is computed per HOST and ignores Path
+      (known gap G-PATH, section 13): over-send rather than under-send.
+  D15 No telemetry, no analytics, no network access. Incognito: not allowed.
+  D16 Unknown/extra message fields are ignored; unknown message types return
+      error BAD_REQUEST. All messages are validated (section 20).
+
+0.4 SCOPE TIERS
+  P0 (v0.1, build now): Firefox adapter; Chromium adapter with cookie layer +
+     document.cookie + localStorage/sessionStorage shims + restart
+     persistence; popup (list/create/open/move); options (rename/recolor/
+     delete/clear data); unit + e2e tests; README.
+  P1 (v0.2, only after P0 accepted): IndexedDB/Cache/BroadcastChannel shims,
+     site assignment rules, context menu "open link in container", keyboard
+     shortcuts, Set-Cookie capture hardening, strictCache option.
+  P2 (later): export/import, passphrase lock/encryption, public-suffix list
+     bundle, store listing assets.
+
+0.5 ISOLATION INVARIANTS (each must have an automated or scripted test)
+  I1  A request from a tab in container A never carries a cookie that belongs
+      to container B or to the browser's real cookie store.        (Chromium)
+  I2  The browser's real cookie store never contains container cookies.
+                                                                    (Chromium)
+  I3  localStorage/sessionStorage (and in P1 IndexedDB) written in container A
+      is not readable from container B on the same origin.
+  I4  After a full browser restart every container, its cookie jar and the
+      tab->container bindings are restored; logins are still valid.
+  I5  Deleting a container removes its jar, group, tab bindings and rules.
+  I6  Cookie values never appear in logs, errors or message payloads sent to UI.
+  I7  The container id is always derived in the background from the sender tab
+      (never trusted from a page-supplied message field).
+  I8  Closing the service worker at any moment loses no committed state.
+
+0.6 DEFINITION OF DONE (per task) AND REPORT FORMAT
+  A task is done only when ALL hold: code merged in the specified files; unit
+  tests for the new logic exist and pass; the task's DoD command(s) pass; no
+  new permission or dependency unless the task says so; memory.md updated.
+  Report after each task, in this exact shape:
+    TASK: T-xxx <title>
+    CHANGED: <files>
+    TESTS RUN: <exact commands>  RESULT: <pass/fail counts, real output>
+    VERIFIED IN BROWSER: yes (<browser+version>) | no (reason)
+    NEW FACTS / SURPRISES: <list or "none">
+    NEXT: <next task id>
+
+0.7 GLOSSARY
+  Container   A named isolated identity (cookies + page storage).
+  Jar         Per-container cookie store kept by the extension (Chromium).
+  Binding     Tab -> container association.
+  Group       Chromium tab group used as the visible, restart-surviving
+              binding.
+  DNR         chrome.declarativeNetRequest. "Session rules" live until the
+              browser closes and support the tabIds condition.
+  MAIN world  The page's own JS context. ISOLATED world: content-script
+              context (shares DOM, not JS globals).
+  Shim        Script injected in MAIN world that rewrites page storage APIs.
+  Bridge      Content script in ISOLATED world relaying shim <-> background.
+  Spike       Throwaway experiment that turns a [VERIFY] into a fact.
+
+
+================================================================================
+1. REQUIREMENTS
+================================================================================
+Functional
+  F1  Create, rename, recolor, delete containers (name, color, icon).
+  F2  Open any URL in a chosen container, in the current window.
+  F3  Two tabs of the same site in two different containers can be logged into
+      two different accounts simultaneously, with no cross-talk.
+  F4  Tabs opened from a container tab (links, window.open, OAuth popups)
+      stay in that container.
+  F5  Container tabs are visually identifiable (color / label).
+  F6  Containers and their logins survive: tab close, window close, browser
+      restart, extension service-worker sleep, OS reboot.
+  F7  Optional: "always open site X in container Y" assignment rules.
+  F8  Optional: export/import a container (encrypted).
+  F9  Optional: move a tab between containers.
+
+Non-functional
+  N1  Isolation first: a container must never read or send another
+      container's credentials. A leak is a P0 bug.
+  N2  Minimum permissions, no remote code, no network calls from the extension.
+  N3  Works on Firefox natively and on Chromium browsers (Chrome, Edge, Brave)
+      through an emulation layer.
+  N4  Everything stateful lives in storage, never only in service-worker
+      memory (MV3 workers are killed after ~30s idle).
+
+
+================================================================================
+2. FEASIBILITY AND STRATEGY
+================================================================================
+The two browser families are very different:
+
+  Firefox
+    Has a real container API: browser.contextualIdentities + tab.cookieStoreId.
+    The browser itself partitions cookies, localStorage, IndexedDB, cache and
+    service workers per container, and stores containers in the profile, so
+    they persist across restarts. Effort: EASY.
+
+  Chrome / Edge / Brave
+    No container API. Storage is partitioned per profile, not per tab.
+    Isolation must be emulated by the extension:
+      - cookies      -> per-container cookie jar, rewritten into/out of
+                        requests
+      - JS storage   -> namespaced by wrapping localStorage, IndexedDB, etc.
+      - persistence  -> extension storage + tab groups
+    Effort: HARD, and the result is never 100% airtight (see section 13).
+
+Decision
+  One codebase, adapter pattern. A common core (UI, container registry,
+  rules, messaging) talks to an IsolationAdapter interface:
+
+    createContainer(def)            -> containerId
+    updateContainer(id, def)
+    deleteContainer(id)             -> purges all data
+    openTab(containerId, url)       -> tabId
+    getContainerOfTab(tabId)        -> containerId | null
+    moveTab(tabId, containerId)
+    onTabContainerChanged(cb)
+    purge(containerId)
+
+  FirefoxAdapter   = thin wrapper over contextualIdentities.
+  ChromiumAdapter  = tab groups + cookie jar + page shims (section 7).
+  Select at runtime with feature detection:
+    const api = typeof browser !== 'undefined' ? browser : chrome;
+    const adapter = api.contextualIdentities ? new FirefoxAdapter()
+                                             : new ChromiumAdapter();
+
+Recommended build order
+  1. Core + FirefoxAdapter (small, ships a real working product first).
+  2. Phase 0 spike for Chromium (validate the risky assumptions).
+  3. ChromiumAdapter, cookie layer first, JS storage shims second.
+
+
+================================================================================
+3. TECH STACK AND TOOLING
+================================================================================
+  Language        JavaScript or TypeScript (TypeScript recommended for the
+                  cookie-jar logic).
+  Manifest        MV3 for both browsers (separate manifest files, section 10).
+  Bundler         esbuild (fast, no config), outputs two builds:
+                    dist/chromium/   and   dist/firefox/
+  Cookie logic    RFC 6265 parsing and matching. Options: bundle the
+                  tough-cookie library via esbuild, or write a small module
+                  (parse Set-Cookie, domain-match, path-match, expiry, Secure,
+                  SameSite, host-only vs domain cookies). Prefer a tested
+                  library; cookie edge cases are where bugs hide.
+  UI              Plain HTML/CSS/JS for popup and options (no inline scripts,
+                  MV3 CSP forbids them). Small framework optional.
+  Unit tests      Vitest or Jest for the cookie jar, rule builder, mapping.
+  E2E tests       Playwright (Chromium with launchPersistentContext and
+                  --load-extension) and web-ext run / Playwright for Firefox.
+                  Needs a local test server (section 15).
+  Lint/pack       web-ext lint (Firefox), zip for Chrome Web Store.
+
+
+================================================================================
+4. REPOSITORY LAYOUT
+================================================================================
+  account-containers/
+  |-- manifest.chromium.json
+  |-- manifest.firefox.json
+  |-- build.mjs                    esbuild script, copies right manifest
+  |-- src/
+  |   |-- core/
+  |   |   |-- registry.js          container CRUD, ids, colors, order
+  |   |   |-- messaging.js         typed runtime messages, sender validation
+  |   |   |-- rules.js             site -> container assignment rules
+  |   |   |-- storage.js           thin wrapper over storage.local/session
+  |   |   |-- adapter.js           interface + feature detection
+  |   |   |-- constants.js         limits, colors, icons (section 18)
+  |   |   `-- errors.js            AcError + codes
+  |   |-- adapters/
+  |   |   |-- firefox.js
+  |   |   `-- chromium/
+  |   |       |-- index.js         ChromiumAdapter
+  |   |       |-- tabmap.js        tab <-> container binding (storage.session)
+  |   |       |-- groups.js        tab group lookup/creation, titleFor()
+  |   |       |-- jars.js          jar cache + debounced persistence
+  |   |       |-- rules.js         per-tab DNR rule manager
+  |   |       |-- cookiejar.js     parse/store/match/serialize cookies
+  |   |       |-- dnr.js           declarativeNetRequest rule builder
+  |   |       |-- observe.js       webRequest Set-Cookie observer
+  |   |       `-- startup.js       restart recovery flow
+  |   |-- page/
+  |   |   |-- shim-main.js         MAIN-world shims (cookie, storage, idb)
+  |   |   `-- bridge.js            ISOLATED-world bridge to background
+  |   |-- background.js            entry: registers ALL listeners at top level
+  |   |-- popup/  (popup.html, popup.js, popup.css)
+  |   |-- options/ (options.html, options.js, options.css)
+  |   |-- gate/   (gate.html, gate.js)   redirect gate page (assignment rules)
+  |   `-- icons/
+  |-- test/
+  |   |-- unit/
+  |   |-- e2e/
+  |   `-- server/                  local multi-account test site
+  `-- README.md                    load instructions for Chrome and Firefox
+
+
+================================================================================
+5. ARCHITECTURE
+================================================================================
+
+  +---------------------------- BROWSER -----------------------------------+
+  |                                                                        |
+  |  POPUP / OPTIONS UI  <--runtime messages-->  BACKGROUND (SW / event pg)|
+  |                                              |                         |
+  |                                              |  core: registry, rules, |
+  |                                              |  messaging, storage     |
+  |                                              |                         |
+  |                                              |  IsolationAdapter       |
+  |                                              |   |- FirefoxAdapter     |
+  |                                              |   `- ChromiumAdapter    |
+  |                                              |        |- tabmap        |
+  |                                              |        |- cookiejar     |
+  |                                              |        |- dnr rules     |
+  |                                              |        `- observer       |
+  +----------------------------------------------+------------------------+
+                                                 |
+                       scripting.executeScript / messages
+                                                 |
+  +---------------------------- WEB PAGE -------v------------------------+
+  |  MAIN world:     shim-main.js   (document.cookie, localStorage,       |
+  |                                  sessionStorage, IndexedDB, caches)   |
+  |  ISOLATED world: bridge.js      (relays between page shim and bg)     |
+  +------------------------------------------------------------------------+
+
+Component responsibilities
+  background.js    Single source of truth. Registers every event listener
+                   synchronously at top level (MV3 requirement), loads state
+                   from storage on each wake, never keeps required state only
+                   in variables.
+  registry         Owns the container list. Emits change events.
+  adapter          Browser-specific isolation (the only place that differs).
+  cookiejar        Per-container cookie storage and RFC 6265 logic.
+  dnr.js           Builds and applies declarativeNetRequest SESSION rules
+                   that bind a tab to its container's cookies.
+  observe.js       Observes Set-Cookie response headers for container tabs.
+  shim-main.js     Runs in the page's own JS world at document start and
+                   rewrites storage APIs to be container-aware.
+  popup/options    UI only; all logic goes through messages to background.
+
+
+================================================================================
+6. DATA MODEL AND PERSISTENCE (RESTART SURVIVAL)
+================================================================================
+
+storage.local (survives restarts; request "unlimitedStorage")
+  containers: [
+    { id: "c_7f3a", name: "Work", color: "blue", icon: "briefcase",
+      createdAt: 1730000000000, order: 0 }
+  ]
+  jars: {
+    "c_7f3a": {
+      cookies: [
+        { name, value, domain, hostOnly, path, secure, httpOnly,
+          sameSite, expiresAt|null, createdAt, lastAccessed }
+      ],
+      origins: ["https://github.com", ...]   // origins this container used
+    }
+  }
+  assignments: [ { pattern: "*.github.com", containerId: "c_7f3a" } ]
+  settings: { persistSessionCookies: true, strictCache: false, ... }
+  schemaVersion: 1                     // for migrations
+
+storage.session (cleared at browser close; fast lookup cache, rebuildable)
+  tabMap:   { "<tabId>": "c_7f3a" }
+  groupMap: { "<groupId>": "c_7f3a" }
+
+Rules
+  - Container ids are random and never reused (prevents data resurrection).
+  - IDs for tabs and groups change after a restart, so they are NEVER the
+    durable key. Durable identity = container id (storage.local) plus the
+    marker in the tab group title (below).
+  - Session cookies (no expiry) are stored as if persistent when
+    settings.persistSessionCookies is true. This is what makes "still logged
+    in after restart" true even for sites that use session cookies. Document
+    this trade-off in the UI.
+  - Write-through: save jar changes to storage.local debounced (~250 ms) AND
+    flush immediately on tabs.onRemoved and runtime.onSuspend.
+  - JS storage (localStorage, IndexedDB, Cache) is persisted for free: the
+    shims namespace keys by container id inside the real origin storage, so
+    the browser persists them natively. Only cookies live in the extension.
+
+Durable tab -> container binding on Chromium
+  Chrome has no per-tab persistent metadata, so use TAB GROUPS as the visible,
+  restart-surviving binding:
+    - One tab group per container per window. Group title is EXACTLY
+      `${emoji} ${name}` (decision D8/D9, no invisible markers: they are
+      fragile). Container names are unique (D6), so the title identifies the
+      container on restart. Group color = container color.
+    - On restart Chrome restores tab groups (when session restore is on); the
+      startup flow (sections 9.6 and 21.6) rebuilds tabMap by exact title match.
+    - If the user renames the group, its tabs become "unassigned" (they then
+      use the real cookie store): show a badge and a one-click "Re-attach".
+  On Firefox the binding is tab.cookieStoreId; the browser restores it.
+
+
+================================================================================
+7. CHROMIUM ISOLATION ENGINE
+================================================================================
+Problem: Chromium has ONE cookie store and ONE origin storage per profile.
+Two tabs of github.com share both. We must make each container tab behave as
+if it had its own.
+
+Strategy summary
+  Cookies      per-container jar + per-tab request/response header rewriting
+  document.cookie, cookieStore   shimmed to read/write the jar
+  localStorage / sessionStorage  key-prefix namespacing via shim
+  IndexedDB / Cache API / BroadcastChannel   name-prefix namespacing via shim
+  Service workers   blocked inside containers (cannot be isolated)
+
+7.1 COOKIE LAYER (the core of the extension)
+
+  Principle: the browser's real cookie store must NOT hold container cookies.
+  Container tabs get cookies from the jar; Set-Cookie goes into the jar.
+
+  Outgoing requests (header injection)
+    For each container tab, install declarativeNetRequest SESSION rules
+    (tabIds condition is session-rule only) with action modifyHeaders:
+      - low priority rule per tab: strip the real "cookie" request header so
+        no real-store cookie ever leaks into a container request.
+      - higher priority rule per (tab, host) that has jar cookies: SET the
+        "cookie" request header to the serialized jar cookies matching that
+        host (domain, path, Secure, expiry rules from RFC 6265).
+      - Use domainType (firstParty / thirdParty) to send SameSite=None-only
+        cookies on third-party subrequests.
+      - Request resource types to cover: main_frame, sub_frame, xmlhttprequest,
+        script, image, stylesheet, font, media, websocket, ping, other.
+    [VERIFY] modifyHeaders can set/remove the Cookie request header.
+    [VERIFY] how overlapping remove + set rules combine (priority semantics).
+    [VERIFY] session rule limits (documented limit is in the thousands) are
+    enough for tabs x hosts; implement rule garbage collection regardless.
+
+  Incoming responses (Set-Cookie capture)
+    - webRequest.onHeadersReceived with ["responseHeaders","extraHeaders"]
+      (observe-only; Chromium hides Set-Cookie without extraHeaders).
+      Filter to container tabs via details.tabId -> tabMap.
+    - Parse each Set-Cookie into the jar for that container.
+    - Strip Set-Cookie from the real response with a DNR rule (remove
+      "set-cookie" response header for the tab) so the real store stays clean.
+    [VERIFY] DNR can remove the Set-Cookie response header.
+
+  THE RACE PROBLEM (main technical risk; measured by spike S-06)
+    MV3 has no blocking webRequest. Rules are updated asynchronously, so a
+    redirect chain like login -> 302 (Set-Cookie) -> follow-up request can
+    be sent BEFORE the new rule value is installed, and the follow-up goes
+    out without the new session cookie (login loop).
+    Mitigations to evaluate in the spike, in order of preference:
+      a) Pre-compute: keep rule value fresh on every jar change and measure
+         actual latency of updateSessionRules; it may be fast enough.
+      b) Hybrid for in-flight redirects: for 3xx responses, let Set-Cookie
+         pass into the real store temporarily, and import+delete it via
+         cookies.onChanged immediately; accept the real store as a short
+         scratch area. Needs careful testing for leakage.
+      c) Fallback strategy "swap on activation" (7.1b) for a simpler,
+         race-free but weaker model.
+
+  7.1b FALLBACK: COOKIE SWAP ON TAB ACTIVATION (simpler, weaker)
+    The real cookie store holds only the ACTIVE tab's container cookies.
+    On tabs.onActivated / windows.onFocusChanged: save current store cookies
+    for the previous container's hosts into its jar, clear them, load the new
+    container's cookies via chrome.cookies.set. No header rewriting.
+    Pros: no race, simple. Cons: background tabs of another container keep
+    polling with the wrong cookies (may log out or mix data), two windows
+    side by side break. Good as MVP stepping stone; not good as final.
+
+7.2 document.cookie AND Cookie Store API
+  Sites read non-HttpOnly cookies via document.cookie (CSRF tokens,
+  analytics). In the real store these are absent, so shim them:
+    - shim-main.js (MAIN world, document_start) overrides the
+      document.cookie getter/setter (and cookieStore.get/set/getAll/delete)
+      to operate on a local cache of the container's non-HttpOnly cookies
+      for this origin.
+    - The getter must be SYNCHRONOUS, so the cache must be injected before
+      page scripts run: background calls scripting.executeScript with
+      world "MAIN", injectImmediately true, args = snapshot, from
+      webNavigation.onCommitted for container tabs. [VERIFY ordering: S-08]
+    - The setter writes to the local cache AND posts to bridge.js, which
+      messages background to update the jar and refresh DNR rules.
+  HttpOnly cookies are never exposed to JS (correct behaviour preserved).
+
+7.3 WEB STORAGE (localStorage, sessionStorage)
+  Shared per origin in Chromium, so namespace by container:
+    - Replace window.localStorage / sessionStorage with a Proxy around the
+      real Storage. Keys are stored as "__c_<id>__" + key.
+    - Implement getItem, setItem, removeItem, clear (only this container's
+      keys), key(i), length (filtered), and property access (proxy traps), and
+      Object.keys / for-in enumeration (ownKeys trap).
+    - Filter and rewrite the "storage" event so tabs only see their own
+      container's changes.
+  Because data lives in the real origin storage under prefixed keys, the
+  browser persists it across restarts with no extension work.
+
+7.4 INDEXEDDB, CACHE API, BROADCASTCHANNEL
+  Wrap indexedDB.open(name) -> open("__c_<id>__" + name); also
+  indexedDB.databases(), deleteDatabase(). Prefix caches.open/has/delete/keys.
+  Prefix BroadcastChannel names so containers do not talk to each other.
+  Note: wrapping must also cover workers (dedicated/shared workers created by
+  the page) or they bypass the shim. Strategy: patch the Worker constructor to
+  prepend the shim via a blob bootstrap, or block SharedWorker in containers.
+
+7.5 SERVICE WORKERS
+  Service worker registrations are per origin and cannot be namespaced.
+  Inside containers, stub navigator.serviceWorker.register to reject (and
+  unregister existing ones on first visit). Consequence: some PWAs and sites
+  that require service workers will degrade. Provide a per-site allow-list
+  with a clear warning that it weakens isolation for that site.
+
+7.6 HTTP CACHE
+  The HTTP cache is shared across containers. Authenticated responses cached
+  without proper Cache-Control could be served to another container.
+  Option "strictCache": add Cache-Control: no-cache on container requests via
+  DNR (costs performance). Default off, documented as a known weak point.
+
+7.7 WHAT CANNOT BE ISOLATED (state honestly in the UI/README)
+  - HTTP auth credentials cache, client certificates, saved passwords
+  - HTTP/2 connection reuse, TLS session resumption (fingerprint-level links)
+  - Browser fingerprint (same IP, same UA, same canvas)
+  - Anything done by sites through APIs not shimmed
+  Containers here protect accounts from MIXING, not from tracking.
+
+
+================================================================================
+8. FIREFOX ADAPTER
+================================================================================
+  Permissions: contextualIdentities, cookies, tabs, storage, contextMenus.
+  Manifest note: Firefox MV3 uses background.scripts (event page), not
+  service_worker, and needs browser_specific_settings.gecko.id.
+
+  createContainer  : browser.contextualIdentities.create({name,color,icon})
+                     -> returns cookieStoreId ("firefox-container-N").
+  deleteContainer  : contextualIdentities.remove(cookieStoreId) (browser wipes
+                     its data). Close its tabs first.
+  openTab          : browser.tabs.create({ url, cookieStoreId }).
+  getContainerOfTab: tab.cookieStoreId.
+  Sync UI          : contextualIdentities.onCreated/onUpdated/onRemoved.
+  Registry mapping : our container id <-> cookieStoreId stored in
+                     storage.local so metadata (assignments) survives.
+  "Always open in" : webRequest.onBeforeRequest (blocking) for main_frame:
+                     if the tab's cookieStoreId != assigned container, cancel
+                     and tabs.create in the right container, close the old
+                     tab. (Blocking webRequest remains available in Firefox.)
+  Persistence      : nothing to do; Firefox stores containers in the profile.
+  Note             : Firefox "Container Tabs" must be enabled
+                     (privacy.userContext.enabled, on by default).
+  Host permissions : in Firefox MV3, host_permissions may require user grant.
+                     At startup check api.permissions.contains({origins:
+                     ['<all_urls>']}); if missing, show a popup banner with a
+                     button that calls api.permissions.request (needs a user
+                     gesture). [VERIFY on the target Firefox version]
+  Bundling         : Firefox MV3 uses background.scripts (event page) with the
+                     same IIFE bundle (D3). Include browser_specific_settings.
+
+
+================================================================================
+9. EXECUTION FLOWS
+================================================================================
+
+9.1 CREATE CONTAINER
+  1. Popup -> message {type:"container.create", name, color, icon}.
+  2. background validates sender and input, registry creates id "c_xxxx",
+     writes storage.local.containers.
+  3. adapter.createContainer: (Firefox) contextualIdentities.create;
+     (Chromium) allocate empty jar, no group yet.
+  4. Broadcast "containers.changed" to open UIs.
+
+9.2 OPEN A SITE IN A CONTAINER (Chromium)
+  1. User picks container + URL (popup, context menu, or keyboard shortcut).
+  2. adapter.openTab: tabs.create({url:"about:blank", windowId}) first.
+  3. Find or create the container's group in that window:
+     tabs.group({tabIds:[id], groupId?}) then tabGroups.update(groupId,
+     {title, color}).
+  4. tabMap[tabId] = containerId; groupMap[groupId] = containerId.
+  5. Install DNR session rules for this tab (strip cookie, set per-host).
+  6. tabs.update(tabId,{url}) to start the real navigation (rules are now
+     in place before the first request).
+  Order matters: bind and install rules BEFORE the first network request.
+
+9.3 NAVIGATION INSIDE A CONTAINER TAB
+  1. webNavigation.onCommitted (container tab): inject shim with the jar
+     snapshot for the origin (MAIN world, immediately).
+  2. Outgoing requests carry the jar's cookies via DNR rules.
+  3. onHeadersReceived: parse Set-Cookie -> jar -> refresh DNR rule values.
+  4. Page JS uses shimmed document.cookie / storage / IndexedDB.
+
+9.4 LOGIN IN TWO ACCOUNTS (acceptance scenario)
+  1. Tab A in container "Work" -> site.com -> log in as alice.
+  2. Tab B in container "Personal" -> site.com -> log in as bob.
+  3. Both tabs visible in one window, reload both: A shows alice, B shows bob.
+  4. Real cookie store contains neither session.
+
+9.5 NEW TAB SPAWNED FROM A CONTAINER TAB
+  tabs.onCreated with openerTabId in tabMap -> add to opener's group, copy
+  mapping, install rules before the new tab's first request completes. For
+  window.open popups (OAuth), same rule; verify rule timing [VERIFY].
+
+9.6 BROWSER RESTART (the persistence requirement)
+  Triggered by runtime.onStartup (and defensively on every service worker
+  wake: run "ensureReady()" which is idempotent).
+  1. Load containers, jars, assignments, settings from storage.local.
+  2. tabGroups.query({}) -> for each group, match title marker/emoji+name to a
+     container -> groupMap.
+  3. tabs.query({}) -> for tabs whose groupId is in groupMap -> tabMap.
+  4. Rebuild all DNR session rules (session rules are gone after restart).
+  5. RESTORE RACE: tabs may have started loading before step 4 and hit the
+     network with the real (empty) cookie store. For every container tab,
+     if it loaded before rules existed, tabs.reload(tabId) once after step 4.
+     Mitigation to evaluate: keep restored tabs discarded/lazy until bound.
+  6. Mark unmatched grouped tabs as "unassigned" (badge) instead of guessing.
+  Firefox: nothing to do, the browser restores cookieStoreId per tab.
+
+9.7 SERVICE WORKER WAKE (MV3)
+  Worker may sleep any time. On wake: listeners fire; handlers call
+  ensureReady() which reloads state from storage.session/local. Session rules
+  persist while the browser stays open, so rules are NOT rebuilt on every wake
+  (only on startup or when missing: verify with getSessionRules()).
+
+9.8 TAB CLOSED
+  tabs.onRemoved: remove tab from tabMap, delete its DNR rules, flush jar to
+  storage.local. Container and jar remain (that is the persistence).
+
+9.9 MOVE TAB BETWEEN CONTAINERS
+  1. tabs.group into the other container's group.
+  2. Update tabMap, swap DNR rules.
+  3. tabs.reload(tabId): required, the page was loaded with the old
+     container's cookies and shims.
+
+9.10 DELETE CONTAINER
+  1. Confirm in UI (irreversible).
+  2. Close tabs bound to it, remove its group.
+  3. Delete jar and assignments from storage.local.
+  4. Prefixed page storage (localStorage/IndexedDB under "__c_<id>__") is left
+     orphaned because it lives in origin storage. Mitigation: on delete, for
+     each origin in jar.origins, open a background tab to run a cleanup script
+     (or lazily purge when the origin is next visited). Provide a "Purge
+     leftovers" action in options.
+  Firefox: contextualIdentities.remove wipes everything natively.
+
+9.11 SITE ASSIGNMENT RULE ("always open github.com in Work")
+  Firefox: blocking webRequest as in section 8.
+  Chromium: session DNR rule per assignment: for main_frame requests to the
+  pattern with excludedTabIds = tabs already in that container -> redirect to
+  gate.html?url=<original>&cid=<id>. gate.js then opens the URL in the right
+  container and closes itself. (Rules refreshed when tabMap changes.)
+
+
+================================================================================
+10. MANIFESTS AND PERMISSIONS
+================================================================================
+Chromium (MV3)
+  {
+    "manifest_version": 3,
+    "name": "Account Containers",
+    "version": "0.1.0",
+    "description": "Use several accounts of the same site side by side.",
+    "permissions": [
+      "storage", "unlimitedStorage", "tabs", "tabGroups", "cookies",
+      "declarativeNetRequest", "webRequest", "webNavigation",
+      "scripting", "contextMenus"
+    ],
+    "host_permissions": ["<all_urls>"],
+    "background": { "service_worker": "background.js" },
+    "content_scripts": [{
+      "matches": ["<all_urls>"], "js": ["bridge.js"],
+      "run_at": "document_start", "all_frames": true, "world": "ISOLATED"
+    }],
+    "action": { "default_popup": "popup/popup.html" },
+    "options_ui": { "page": "options/options.html", "open_in_tab": true },
+    "web_accessible_resources": [
+      { "resources": ["gate/gate.html"], "matches": ["<all_urls>"] }
+    ],
+    "content_security_policy": {
+      "extension_pages": "script-src 'self'; object-src 'self'"
+    },
+    "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png",
+               "48": "icons/icon48.png", "128": "icons/icon128.png" }
+  }
+  Notes: the MAIN-world shim is injected on demand through
+  scripting.executeScript (section 21.8). The static content_scripts entry is
+  only the ISOLATED-world BRIDGE (page/bridge.js): MAIN-world code cannot call
+  runtime.sendMessage, so it posts window messages to the bridge. The bridge
+  must never trust container ids from the page (I7).
+  Background is bundled as a classic IIFE (D3): no "type":"module".
+  <all_urls> is unavoidable for this design; plan the store justification.
+
+Firefox (MV3)
+  {
+    "manifest_version": 3,
+    "name": "Account Containers",
+    "version": "0.1.0",
+    "permissions": [
+      "contextualIdentities", "cookies", "tabs", "storage",
+      "contextMenus", "webRequest", "webRequestBlocking"
+    ],
+    "host_permissions": ["<all_urls>"],
+    "background": { "scripts": ["background.js"] },
+    "action": { "default_popup": "popup/popup.html" },
+    "options_ui": { "page": "options/options.html", "open_in_tab": true },
+    "browser_specific_settings": {
+      "gecko": { "id": "account-containers@example.com",
+                 "strict_min_version": "115.0" }
+    }
+  }
+  Remove permissions you end up not using; reviewers reject unused ones.
+
+
+================================================================================
+11. UI SPECIFICATION
+================================================================================
+Popup
+  - List of containers (color dot, icon, name, tab count).
+  - Click container -> open new tab in it. "New container" button.
+  - Current tab section: shows which container the tab is in, button
+    "Move to container...", and "Open this site in..." shortcut.
+Options page
+  - Containers: rename, color, icon, reorder, delete, "clear this container's
+    data", "purge leftovers".
+  - Site assignments: table of pattern -> container.
+  - Settings: persist session cookies, strict cache, service-worker policy,
+    optional lock/passphrase (section 12), export/import.
+In-page / browser UI
+  - Chromium: tab group color + title (container name and icon).
+  - Firefox: native container color line and name.
+  - Toolbar badge with container icon/color for the active tab.
+  - Context menu: "Open link in container >" submenu.
+  - Keyboard commands: open new tab in container N.
+Accessibility: not color-only (icon + name), keyboard navigable, labels.
+Text rules: no alert(), no innerHTML with untrusted data (container names
+come from the user: always use textContent).
+
+
+================================================================================
+12. SECURITY AND PRIVACY
+================================================================================
+  - The jar contains live session cookies = account access. Treat
+    storage.local as sensitive.
+  - Optional encryption at rest: AES-GCM via WebCrypto.
+      Mode 1 "device-bound": non-extractable key in IndexedDB (protects
+              against casual file reading, not against malware).
+      Mode 2 "locked": key derived from a user passphrase (PBKDF2); user
+              unlocks after each browser start. Conflicts with seamless
+              restart, so opt-in only.
+  - Never sync cookies: do not use storage.sync, never send them over the
+    network, no analytics, no remote code, no eval.
+  - Validate message senders (sender.id === runtime.id, and expected pages).
+  - Page shims must not expose extension APIs or other containers' data to the
+    page: the bridge only relays messages for the tab's own container, with
+    origin checks, and the container id is NOT passed into the page world
+    unless needed (prefer deriving it in the background from the sender tab).
+  - Export files are credentials: encrypt by default, warn clearly.
+  - Incognito: leave "not allowed" (default). Containers in private windows
+    would break the persistence guarantee and add leak paths.
+  - Log nothing that contains cookie values.
+  - Least privilege; document why each permission exists.
+
+
+================================================================================
+13. EDGE CASES AND KNOWN LIMITATIONS
+================================================================================
+  - Cookie correctness: host-only vs domain cookies, public suffix list,
+    __Host- and __Secure- prefixes, Secure on http, expiry, path ordering,
+    SameSite behaviour, 4KB size limits, cookie count limits per domain.
+  - Third-party iframes (embedded payments, SSO) need container cookies too:
+    rules are per (tab, host), including subframe hosts.
+  - Redirect chains and login flows (race problem, section 7.1).
+  - OAuth / "Sign in with X" popups: inherit container (section 9.5).
+  - Chromium 3rd-party cookie partitioning (CHIPS) interactions: partitioned
+    cookies must be stored with their partition key in the jar.
+  - Service worker based sites degrade (section 7.5).
+  - HTTP cache and HTTP auth leakage (sections 7.6, 7.7).
+  - WebSockets: covered by DNR "websocket" resource type [VERIFY].
+  - Downloads, form autofill and password manager are not container-aware.
+  - Tab drag between windows: group membership may be lost; handle
+    tabs.onAttached/onDetached and re-bind.
+  - User renames or ungroups a tab group: tab becomes unassigned; warn.
+  - Chrome profile sync does not carry the jar (intended).
+  - Extension update or disable: jars remain in storage; uninstall deletes
+    them (warn users to export first).
+  - Browser updates can change DNR / webRequest behaviour: keep the Phase 0
+    spike tests as a permanent regression suite.
+  - G-PATH: DNR rules cannot vary by request path, so the Cookie header is
+    computed per host and path-scoped cookies are over-sent (v0.1 decision D14).
+  - G-SUBHOST: rules are keyed by exact host. The first request to a host the
+    container has not used before carries no cookies; later requests do (the
+    observer adds the host to knownHosts, section 21.5).
+  - G-PSL: the reference cookie jar uses a stub public-suffix check; bundle a
+    real list (tldts) before release (P2).
+  - G-CHIPS: Partitioned cookies are treated as unpartitioned.
+
+
+================================================================================
+14. BUILD PLAN (PHASES AND ACCEPTANCE CRITERIA)
+================================================================================
+PHASE 0  Chromium feasibility spike (do this BEFORE committing to Chromium)
+  Use the ready-made harness in section 23 (tests S-01..S-12, spike extension
+  and test server code in sections 22-23). The checklist below is the summary:
+   [ ] DNR modifyHeaders can set and strip the Cookie request header.
+   [ ] DNR can strip Set-Cookie response header.
+   [ ] Overlapping rules (strip + per-host set) resolve as intended.
+   [ ] webRequest.onHeadersReceived with extraHeaders exposes Set-Cookie.
+   [ ] updateSessionRules latency vs redirect speed (login 302 chain works?).
+   [ ] MAIN-world injection with injectImmediately runs before page scripts.
+   [ ] tabGroups survive a full browser restart and can be re-matched.
+   [ ] Two tabs of the same site stay logged into different accounts.
+  Output: GO / NO-GO decision and chosen mitigation for the race problem.
+  If NO-GO: skip to section 17.
+
+PHASE 1  Core + Firefox adapter (about 2-3 days)
+   Acceptance: create 2 containers, log into 2 accounts on one site in one
+   window, restart Firefox, both still logged in; delete container wipes it.
+
+PHASE 2  Chromium cookie layer MVP
+   Cookie jar library + unit tests, tab groups binding, DNR rules, Set-Cookie
+   capture. Acceptance: scenario 9.4 passes on the test site; real cookie
+   store stays clean; restart flow 9.6 restores both sessions.
+
+PHASE 3  Chromium page shims
+   document.cookie, localStorage, sessionStorage, IndexedDB, Cache,
+   BroadcastChannel, service worker policy. Acceptance: test page proves
+   storage isolation between two containers of the same origin.
+
+PHASE 4  Robustness
+   Opener inheritance, OAuth popups, iframes, move tab, tab drag between
+   windows, startup race handling, rule garbage collection, SW sleep tests.
+
+PHASE 5  Features and UI polish
+   Assignments, context menu, shortcuts, export/import, encryption option,
+   options page, onboarding text with honest limitations.
+
+PHASE 6  Hardening and release
+   Security review (section 12), permission audit, privacy policy, store
+   listing, docs.
+
+Rough effort (solo, indicative only): Phase 1 a few days; Phases 0, 2, 3, 4 on
+Chromium are the bulk and can take several weeks because of the race problem
+and cookie edge cases.
+
+
+================================================================================
+15. TEST PLAN
+================================================================================
+Test site (test/server): small Express app.
+  - POST /login {user} sets: session cookie (HttpOnly), a readable csrf
+    cookie, and writes user into localStorage via a page script; also
+    redirects 302 to /home to exercise the redirect race.
+  - /whoami returns the user for the cookies sent.
+  - /iframe page embedding a second origin (other localhost port or hosts
+    entry) to test third-party cookies.
+  - Pages that exercise document.cookie, localStorage, IndexedDB, caches,
+    BroadcastChannel, service worker registration, window.open popup.
+
+Automated (Playwright, persistent context so restarts can be simulated)
+  1. Two containers, two logins, assert /whoami per tab.
+  2. Assert real browser cookie store contains no container session cookie.
+  3. Restart the browser context with the same profile dir: containers, groups
+     and both logins still present.
+  4. Redirect-after-login does not loop (race regression).
+  5. localStorage/IndexedDB isolation between containers.
+  6. Delete container removes jar and closes tabs.
+  7. Service worker sleep: force-stop worker, then act; still correct.
+  8. Opener inheritance for target=_blank and window.open.
+Unit tests: cookie parse/match/serialize, expiry, path/domain edge cases,
+  DNR rule generation, tab/group matching.
+Manual: real sites you own accounts on (GitHub, Google, Outlook), SSO flows,
+  video/PWA sites to observe service worker policy effects.
+Cross-browser: run the Firefox adapter suite with web-ext in Firefox.
+
+
+================================================================================
+16. PACKAGING AND PUBLISHING
+================================================================================
+  - Version format MAJOR.MINOR.PATCH numeric only.
+  - Build: npm run build -> dist/chromium and dist/firefox, zip each.
+  - Chrome Web Store: single-purpose description, justify <all_urls>,
+    cookies, webRequest, declarativeNetRequest. Publish a privacy policy that
+    states: cookies are stored locally only, never transmitted. Expect
+    manual review because of broad host permissions and cookie handling.
+  - Firefox AMO: signed build, gecko id, source code submission if bundled
+    or minified (provide build instructions).
+  - README: load-unpacked steps for Chrome/Edge (chrome://extensions ->
+    Developer mode) and Firefox (about:debugging -> Load Temporary Add-on).
+  - Ship honest limitation notes (section 7.7 and 13) in the README and the
+    first-run screen.
+
+
+================================================================================
+17. FALLBACK OPTIONS IF CHROMIUM EMULATION PROVES UNRELIABLE
+================================================================================
+  A. Ship Firefox-only (native, robust, small codebase).
+  B. On Chromium, use "swap on activation" (7.1b) and label it clearly as
+     limited (one active container at a time per window).
+  C. On Chromium, a launcher approach: containers = Chrome profiles. The
+     extension (plus optional native messaging helper) opens a URL in a
+     chosen profile (chrome --profile-directory="Profile N"). Real isolation,
+     separate windows instead of same window.
+  D. Recommend an existing extension on Chromium (SessionBox is the usual
+     name) and keep your own project for Firefox, if differentiation on
+     Chromium is not worth the maintenance cost.
+
+################################################################################
+#  PART B - EXECUTABLE CONTRACTS (sections 18-26)                              #
+#  These sections are authoritative where they overlap with sections 1-17.     #
+################################################################################
+
+
+================================================================================
+18. CONSTANTS, STORAGE KEYS, NAMING
+================================================================================
+Storage keys (D11). Prefix "ac." on every key. Never invent new keys without
+adding them here.
+
+  storage.local   (durable)
+    ac.schema        number           current schema version (start: 1)
+    ac.containers    Container[]      ordered list
+    ac.jars          { [containerId]: { cookies: Cookie[], origins: string[] } }
+    ac.assignments   Assignment[]     (P1)
+    ac.settings      Settings
+
+  storage.session   (rebuildable, cleared when the browser closes)
+    ac.ready         boolean          true after restart recovery ran
+    ac.tabMap        { [tabId]: containerId }
+    ac.groupMap      { [groupId]: containerId }
+    ac.tabRules      { [tabId]: number[] }     DNR rule ids owned by the tab
+    ac.ruleSeq       number           next free DNR rule id (start 1)
+    ac.knownHosts    { [containerId]: string[] }  hosts seen by container tabs
+    ac.reloaded      number[]         tabIds already reloaded by recovery
+
+Types
+  Container  = { id, name, color, icon, createdAt, order }
+  Cookie     = as produced by parseSetCookie() in section 22
+  Settings   = { persistSessionCookies: true, strictCache: false,
+                 blockServiceWorkers: true }
+
+Constants (src/core/constants.js)
+  MAX_CONTAINERS = 32            NAME_MAX = 32
+  JAR_SAVE_DEBOUNCE_MS = 250     MAX_HOSTS_PER_TAB = 200
+  COLORS = [blue,cyan,green,yellow,orange,red,pink,purple,grey]  (D7)
+  ICONS  = [briefcase,fingerprint,cart,dollar,gift,vacation,tree,circle] (D8)
+
+Naming
+  Files kebab-case; functions camelCase; message types "area.verb";
+  error codes UPPER_SNAKE. Page storage namespace prefix: `__ac_<containerId>__`
+  (example: __ac_c_7f3a9b21__theme).
+
+
+================================================================================
+19. MODULE CONTRACTS (signatures are binding; bodies are yours)
+================================================================================
+All modules are ES modules. Anything touching a browser API receives `api` as a
+parameter (dependency injection) so it can be unit-tested with fakes.
+
+core/errors.js
+  export class AcError extends Error { constructor(code, message) }
+  codes: BAD_REQUEST NAME_TAKEN NOT_FOUND UNBOUND_TAB FORBIDDEN_SENDER
+         LIMIT_REACHED INTERNAL
+
+core/storage.js
+  export function makeStorage(api) -> {
+    getLocal(keys), setLocal(obj), getSession(keys), setSession(obj) }
+  All return Promises of plain objects. Wrap callback-style APIs if needed.
+
+core/registry.js
+  export function makeRegistry(storage, now = Date.now, rand = crypto) -> {
+    list(): Promise<Container[]>,
+    create({name,color,icon}): Promise<Container>,      // D5, D6, D7, D8
+    update(id, {name?,color?,icon?}): Promise<Container>,
+    remove(id): Promise<void>,                          // does NOT touch tabs
+    get(id): Promise<Container|null> }
+  Validation errors throw AcError. Names compared trimmed + case-insensitive.
+
+core/adapter.js
+  /** @typedef IsolationAdapter
+   *  onContainerCreated(c: Container): Promise<void>
+   *  onContainerUpdated(c: Container): Promise<void>   // title/color sync
+   *  onContainerDeleted(id: string): Promise<void>     // close tabs, wipe data
+   *  openTab(id: string, url?: string, windowId?: number): Promise<number>
+   *  getContainerOfTab(tabId: number): Promise<string|null>
+   *  moveTab(tabId: number, id: string|null): Promise<void>
+   *  clearData(id: string): Promise<void>
+   *  recover(): Promise<void>      // restart recovery; no-op on Firefox
+   *  listTabs(id: string): Promise<number[]>
+   */
+  export function createAdapter(api, deps) -> IsolationAdapter
+    // api.contextualIdentities ? FirefoxAdapter : ChromiumAdapter
+
+core/messaging.js
+  export function makeRouter(handlers, {extensionId}) -> (msg, sender) => Promise<Response>
+  Response = { ok:true, data:any } | { ok:false, error:{code,message} }
+  Validates shape per section 20, checks sender (I7), never throws.
+
+adapters/firefox.js
+  export function makeFirefoxAdapter(api, {registry, storage}) -> IsolationAdapter
+  Keeps a map  ac container id <-> cookieStoreId  inside ac.containers entries
+  as an extra field `csid`. (Firefox adapter may add fields; core ignores them.)
+
+adapters/chromium/index.js
+  export function makeChromiumAdapter(api, deps) -> IsolationAdapter
+  deps = { registry, storage, tabmap, groups, jars, rules, now }
+
+adapters/chromium/tabmap.js
+  makeTabmap(storage) -> { get(tabId), bind(tabId,cid), unbind(tabId),
+                            tabsOf(cid), all() }
+
+adapters/chromium/groups.js
+  titleFor(container) -> string                 // D8 + D9
+  makeGroups(api, storage, registry) -> {
+    ensureGroup(windowId, container) -> Promise<number>,   // find by title or create
+    containerForGroup(groupId) -> Promise<string|null>,    // exact title match
+    syncAll(container) -> Promise<void> }                  // retitle/recolor
+
+adapters/chromium/jars.js
+  makeJars(storage, now) -> {
+    get(cid): Promise<CookieJar>,        // memory cache over ac.jars
+    save(cid): void,                     // debounced JAR_SAVE_DEBOUNCE_MS
+    flushAll(): Promise<void>,           // immediate, awaited
+    clear(cid): Promise<void>,
+    addOrigin(cid, origin): void }
+
+adapters/chromium/rules.js
+  makeRules(api, storage, tabmap, jars) -> {
+    refreshTab(tabId): Promise<void>,         // serialized per tab, atomic swap
+    refreshContainer(cid): Promise<void>,     // all tabs of container
+    removeTab(tabId): Promise<void>,
+    removeAll(): Promise<void> }              // used by recovery
+
+adapters/chromium/observe.js
+  makeObserver(api, {tabmap, jars, rules, storage}) -> {
+    onHeadersReceived(details), onBeforeRequest(details) }
+  Registered by background.js (R9) with extraInfoSpec ['responseHeaders',
+  'extraHeaders'] for the first.
+
+page/shim-main.js
+  export function installShim(cfg)   // ONE self-contained function (21.8)
+  cfg = { ns: string, cookie: string, url: string,
+          blockServiceWorkers: boolean, bridgeKey: string }
+  Side effects: defines window.__acShim = { version: 1, ns }.
+
+page/bridge.js     (content script, ISOLATED world, document_start)
+  Relays window.postMessage({__ac:true, ...}) from the shim to
+  runtime.sendMessage, and replies. Never trusts container ids from the page.
+
+background.js
+  Builds deps, registers listeners synchronously, exports nothing.
+
+
+================================================================================
+20. MESSAGE PROTOCOL
+================================================================================
+Transport: runtime.sendMessage. Request: { type, ...payload }.
+Response: { ok:true, data } or { ok:false, error:{ code, message } }.
+Senders: popup/options pages (sender.url starts with the extension origin) and
+the bridge content script (sender.tab present). Anything else -> error
+FORBIDDEN_SENDER. Handlers marked [UI] accept only extension pages; [BRIDGE]
+accept only content scripts.
+
+  type                 payload                          data
+  -------------------  -------------------------------  ----------------------
+  containers.list [UI] {}                               { containers: [Container
+                                                          & {tabCount}] }
+  containers.create    {name,color,icon}                { container }
+  containers.update    {id, name?,color?,icon?}         { container }
+  containers.delete    {id}                             {}
+  containers.clearData {id}                             {}
+  tab.open             {containerId, url?, windowId?}   { tabId }
+  tab.move             {tabId, containerId|null}        {}
+  tab.info             {tabId?}  (default: sender/active){ containerId|null }
+  settings.get         {}                               { settings }
+  settings.set         {patch}                          { settings }
+  shim.snapshot [BRIDGE] {url}                          { ns, cookie, flags }
+  shim.cookieSet [BRIDGE]{url, value}                   { result }
+
+Events pushed to UI (runtime.sendMessage from background): "containers.changed".
+Rules
+  - Container id for shim.* comes from sender.tab -> tabmap (I7). If the tab
+    is unbound: error UNBOUND_TAB (the shim then does nothing).
+  - Payload validation is strict: types, lengths (D6), enums (D7/D8).
+  - No handler returns cookie values to UI pages (I6). shim.snapshot returns
+    only the non-HttpOnly document.cookie view to that tab.
+
+
+================================================================================
+21. ALGORITHMS (follow step by step)
+================================================================================
+
+21.1 ensureReady()  - idempotent, called first in EVERY handler
+    let readyPromise = null;
+    async function ensureReady() {
+      if (!readyPromise) {
+        readyPromise = (async () => {
+          const { 'ac.ready': ready } = await storage.getSession('ac.ready');
+          if (!ready) {                      // new browser session or reload
+            await adapter.recover();         // section 21.6 (no-op on Firefox)
+            await storage.setSession({ 'ac.ready': true });
+          }
+        })().catch((e) => { readyPromise = null; throw e; });
+      }
+      return readyPromise;
+    }
+  storage.session survives service-worker sleep but not browser restart or
+  extension reload, so "ac.ready missing" == "rules and bindings must be rebuilt".
+
+21.2 Binding model (Chromium)
+  A tab is BOUND iff it sits in a tab group whose title equals titleFor(c) for
+  an existing container c. tabMap/groupMap are caches of that fact.
+  Events (all registered at top level):
+    tabs.onUpdated (changeInfo.groupId defined):
+       groupId -1            -> unbind(tab), rules.removeTab(tab)
+       group of container c  -> bind(tab,c), rules.refreshTab(tab), tabs.reload
+       (moving a loaded tab between containers REQUIRES reload: 9.9)
+    tabGroups.onUpdated (title changed):
+       if no container matches the new title -> unbind all tabs of the group,
+       removeTab rules, set badge "!" on those tabs (they now use the real
+       cookie store: warn in popup).
+       if it matches -> bind all tabs of the group.
+    tabGroups.onRemoved   -> drop groupMap entry
+    tabs.onRemoved        -> unbind, rules.removeTab, jars.flushAll()
+    tabs.onCreated (openerTabId bound) -> bind to same container, add to the
+       opener's group (tabs.group), rules.refreshTab BEFORE navigation if
+       possible (see S-09).
+    runtime.onSuspend     -> jars.flushAll()
+
+21.3 openTab(containerId, url, windowId)   ORDER MATTERS
+    1  tab = await tabs.create({ url: 'about:blank', windowId, active: true })
+    2  await tabmap.bind(tab.id, containerId)
+    3  groupId = await groups.ensureGroup(tab.windowId, container)
+         (find group by exact title in that window, else
+          tabs.group({ tabIds:[tab.id], createProperties:{windowId} }) then
+          tabGroups.update(groupId, { title, color }))
+       if the group already existed: tabs.group({ tabIds:[tab.id], groupId })
+    4  await rules.refreshTab(tab.id)          // rules BEFORE first request
+    5  if (url) await tabs.update(tab.id, { url })
+    6  return tab.id
+  Firefox: tabs.create({ url, cookieStoreId: c.csid, windowId }).
+
+21.4 rules.refreshTab(tabId)  - serialized per tab (promise chain per tabId)
+    1  cid = tabmap.get(tabId); if none -> removeTab(tabId); return
+    2  jar = await jars.get(cid)
+    3  hosts = unique( cookie.domain for cookies in jar  UNION  knownHosts[cid] ),
+       limited to MAX_HOSTS_PER_TAB (most recent first)
+    4  for each host: first = jar.headerForHost(host, {context:'same-site'})
+                      third = jar.headerForHost(host, {context:'cross-site-subresource'})
+    5  old = tabRules[tabId] ?? []
+    6  { rules, ruleIds, nextRuleId } = buildTabRules({ tabId,
+                                          firstRuleId: ruleSeq, hosts })
+    7  await api.declarativeNetRequest.updateSessionRules(
+          replaceTabRulesPayload(old, rules))          // ONE atomic call
+    8  persist tabRules[tabId] = ruleIds; ruleSeq = nextRuleId
+  rules.refreshContainer(cid) = refreshTab for every tab of the container.
+  Known imprecision: G-SUBHOST (first request to a host the container has not
+  seen yet carries no cookies), G-PATH (D14). Both documented in section 13.
+
+21.5 Set-Cookie capture  (observer.onHeadersReceived)
+    1  if details.tabId < 0 -> return
+    2  cid = tabmap.get(details.tabId); if none -> return
+    3  for each response header named "set-cookie" (case-insensitive):
+         result = jar.storeFromHeader(value, details.url)
+    4  if any result was 'stored' or 'deleted':
+         jars.save(cid); jars.addOrigin(cid, origin of details.url);
+         await rules.refreshContainer(cid)   // ALL tabs of the container
+    Session cookies are kept when settings.persistSessionCookies (D10).
+  observer.onBeforeRequest(details): if tab bound and host not in
+  knownHosts[cid] -> add it and rules.refreshTab(details.tabId).
+
+21.6 recover()  (Chromium; Firefox no-op)
+    1  rules.removeAll()                    // all session rules are ours
+    2  groups = await tabGroups.query({})
+       for each group g: cid = container whose titleFor() === g.title;
+       if found groupMap[g.id] = cid
+    3  tabs = await tabs.query({})
+       for each tab with groupId in groupMap: tabmap.bind(tab.id, cid)
+    4  for each bound tab: await rules.refreshTab(tab.id)
+    5  for each bound tab not in ac.reloaded: tabs.reload(tab.id);
+       add to ac.reloaded                   // tabs may have loaded before rules
+    6  tabs in unknown groups are left unbound (no guessing).
+  Idempotent: safe to run twice.
+
+21.7 Delete container
+    1  tabs = adapter.listTabs(id); tabs.remove(tabs)
+    2  groups: ungroup/remove the group(s) of that container
+    3  rules.removeTab for each; jars.clear(id); delete knownHosts[id]
+    4  registry.remove(id); broadcast "containers.changed"
+    5  page-storage leftovers: see 9.10 (P1 purge action)
+  Firefox: contextualIdentities.remove(csid) after closing tabs.
+
+21.8 Shim injection  (Chromium, MAIN world)
+    webNavigation.onCommitted (any frame) -> if tab bound:
+      scripting.executeScript({
+        target: { tabId, frameIds: [frameId] }, world: 'MAIN',
+        injectImmediately: true, func: installShim,
+        args: [{ ns: cid, cookie: jar.documentCookie(url), url,
+                 blockServiceWorkers, bridgeKey }] })
+  Constraints on installShim (checked by a unit test):
+    - ONE function declaration, self-contained: no imports, no references to
+      outer-scope identifiers, no class fields, no private members, no
+      syntax needing esbuild helper functions (target es2022 keeps this true).
+    - Unit test: take installShim.toString(), evaluate it inside a vm context
+      that only has a fake `window`/`document`, call it, assert no
+      ReferenceError and that window.__acShim exists.
+    - Idempotent: if window.__acShim exists, return immediately.
+    - Rewrites (P0): document.cookie get/set, localStorage, sessionStorage
+      (Proxy with has/get/set/deleteProperty/ownKeys/getOwnPropertyDescriptor
+      traps + methods getItem/setItem/removeItem/clear/key/length), the
+      "storage" event (filter + strip prefix), navigator.serviceWorker.register
+      (rejects when blockServiceWorkers).
+    - P1: indexedDB.open/databases/deleteDatabase, caches.*, BroadcastChannel.
+    - Cookie writes: shim updates its local cache AND window.postMessage
+      ({ __ac:true, key: bridgeKey, type:'cookieSet', value }) -> bridge ->
+      background (shim.cookieSet) -> jar -> rules.refreshContainer.
+  Ordering risk: this relies on executeScript with injectImmediately running
+  before page scripts [VERIFY S-08]. If S-08 fails see 23.4.
+
+21.9 Page-storage namespacing helpers (inside installShim)
+    prefix = `__ac_${ns}__`
+    toReal(key)  = prefix + String(key)
+    isOwn(real)  = real.startsWith(prefix)
+    toVirtual(real) = real.slice(prefix.length)
+    length/key(i)/Object.keys enumerate only own keys, in insertion order.
+    "storage" event: drop events whose key is non-own; for own keys rewrite
+    event.key to the virtual key (define a wrapper dispatch, do not mutate).
+
+
+================================================================================
+22. REFERENCE IMPLEMENTATIONS (TESTED - copy verbatim, R4)
+================================================================================
+Tested with Node v22: 19 unit tests pass (`node --test "test/unit/*.test.js"`).
+Each block is delimited so it can be extracted mechanically:
+  ----- BEGIN FILE: <path> -----   ...content...   ----- END FILE -----
+Also needed at repo root: package.json containing {"type":"module"} (merge
+with the scripts from task T-101).
+
+----- BEGIN FILE: src/adapters/chromium/cookiejar.js -----
+// src/adapters/chromium/cookiejar.js
+// Pure functions + CookieJar class. NO browser APIs. Runs in service worker,
+// page shim bundle, and node:test.  Follows RFC 6265 / 6265bis (simplified,
+// see KNOWN GAPS at the bottom).
+
+const MAX_COOKIE_BYTES = 4096;            // name + value
+const MAX_LIFETIME_MS = 400 * 24 * 3600 * 1000; // browsers cap at 400 days
+
+/** Replace with a real public-suffix check (bundle `tldts`) before release. */
+export let isPublicSuffix = (domain) => {
+  if (!domain.includes('.')) return domain !== 'localhost' && !domain.endsWith('.localhost');
+  return ['co.uk', 'com.au', 'co.in', 'ac.in', 'co.jp', 'com.br'].includes(domain);
+};
+export function setPublicSuffixCheck(fn) { isPublicSuffix = fn; }
+
+export function canonHost(h) { return String(h).toLowerCase().replace(/\.$/, ''); }
+
+export function isIpHost(h) {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(':'); // v4 or v6
+}
+
+/** https / wss, or loopback http (browsers treat localhost as secure). */
+export function isSecureUrl(u) {
+  if (u.protocol === 'https:' || u.protocol === 'wss:') return true;
+  const h = canonHost(u.hostname);
+  return h === 'localhost' || h.endsWith('.localhost') || h === '127.0.0.1' || h === '[::1]';
+}
+
+export function defaultPath(pathname) {
+  if (!pathname || pathname[0] !== '/') return '/';
+  const i = pathname.lastIndexOf('/');
+  return i <= 0 ? '/' : pathname.slice(0, i);
+}
+
+/** RFC 6265 5.1.3 */
+export function domainMatch(host, domain) {
+  host = canonHost(host); domain = canonHost(domain);
+  if (host === domain) return true;
+  return host.endsWith('.' + domain) && !isIpHost(host);
+}
+
+/** RFC 6265 5.1.4 */
+export function pathMatch(reqPath, cookiePath) {
+  if (reqPath === cookiePath) return true;
+  if (reqPath.startsWith(cookiePath)) {
+    if (cookiePath.endsWith('/')) return true;
+    if (reqPath[cookiePath.length] === '/') return true;
+  }
+  return false;
+}
+
+/**
+ * Parse one Set-Cookie header value (or a document.cookie assignment string).
+ * @returns {object|null} cookie object, or null if it must be ignored.
+ * cookie = { name, value, domain, hostOnly, path, secure, httpOnly,
+ *            sameSite: 'strict'|'lax'|'none'|'unspecified',
+ *            expiresAt: number|null, createdAt: number }
+ * A cookie with expiresAt <= now means "delete".
+ */
+export function parseSetCookie(header, requestUrl, now = Date.now()) {
+  const url = requestUrl instanceof URL ? requestUrl : new URL(requestUrl);
+  const parts = String(header).split(';');
+  const first = parts.shift();
+  const eq = first.indexOf('=');
+  if (eq < 0) return null;
+  const name = first.slice(0, eq).trim();
+  const value = first.slice(eq + 1).trim();
+  if (name === '' && value === '') return null;
+  if (new TextEncoder().encode(name + value).length > MAX_COOKIE_BYTES) return null;
+
+  const host = canonHost(url.hostname);
+  const c = {
+    name, value, domain: host, hostOnly: true,
+    path: defaultPath(url.pathname), secure: false, httpOnly: false,
+    sameSite: 'unspecified', expiresAt: null, createdAt: now,
+  };
+  let maxAge = null, expires = null, domainAttr = null, pathAttr = null;
+
+  for (const raw of parts) {
+    const i = raw.indexOf('=');
+    const an = (i < 0 ? raw : raw.slice(0, i)).trim().toLowerCase();
+    const av = i < 0 ? '' : raw.slice(i + 1).trim();
+    switch (an) {
+      case 'expires': { const t = Date.parse(av); if (!Number.isNaN(t)) expires = t; break; }
+      case 'max-age': if (/^-?\d+$/.test(av)) maxAge = parseInt(av, 10); break;
+      case 'domain': domainAttr = av.replace(/^\./, '').toLowerCase(); break;
+      case 'path': pathAttr = av.startsWith('/') ? av : null; break;
+      case 'secure': c.secure = true; break;
+      case 'httponly': c.httpOnly = true; break;
+      case 'samesite': {
+        const v = av.toLowerCase();
+        c.sameSite = v === 'strict' || v === 'lax' || v === 'none' ? v : 'unspecified';
+        break;
+      }
+      default: break; // Partitioned, Priority, etc.: ignored (see KNOWN GAPS)
+    }
+  }
+
+  if (domainAttr) {
+    if (isIpHost(host)) {
+      if (domainAttr !== host) return null;
+    } else {
+      if (isPublicSuffix(domainAttr)) return null;
+      if (!domainMatch(host, domainAttr)) return null;
+      c.domain = domainAttr; c.hostOnly = false;
+    }
+  }
+  if (pathAttr) c.path = pathAttr;
+
+  if (maxAge !== null) c.expiresAt = maxAge <= 0 ? 0 : now + Math.min(maxAge * 1000, MAX_LIFETIME_MS);
+  else if (expires !== null) c.expiresAt = Math.min(expires, now + MAX_LIFETIME_MS);
+
+  if (c.sameSite === 'none' && !c.secure) return null; // SameSite=None needs Secure
+  if (c.secure && !isSecureUrl(url)) return null;
+  const lname = name.toLowerCase();
+  if (lname.startsWith('__secure-') && !(c.secure && isSecureUrl(url))) return null;
+  if (lname.startsWith('__host-') &&
+      !(c.secure && isSecureUrl(url) && c.hostOnly && c.path === '/')) return null;
+  return c;
+}
+
+const keyOf = (c) => `${c.name}\u0000${c.domain}\u0000${c.path}`;
+
+export class CookieJar {
+  /** @param {object[]} [cookies] previously serialized cookies */
+  constructor(cookies = []) {
+    this.map = new Map();
+    for (const c of cookies) this.map.set(keyOf(c), { ...c });
+  }
+
+  toJSON() { return [...this.map.values()].map((c) => ({ ...c })); }
+
+  /** Insert/replace/delete. Returns 'stored' | 'deleted' | 'ignored'. */
+  set(c, now = Date.now()) {
+    const k = keyOf(c);
+    const old = this.map.get(k);
+    if (c.expiresAt !== null && c.expiresAt <= now) {
+      return this.map.delete(k) ? 'deleted' : 'ignored';
+    }
+    this.map.set(k, { ...c, createdAt: old ? old.createdAt : c.createdAt });
+    return 'stored';
+  }
+
+  /** Handle a Set-Cookie response header seen for requestUrl. */
+  storeFromHeader(header, requestUrl, now = Date.now()) {
+    const c = parseSetCookie(header, requestUrl, now);
+    return c ? this.set(c, now) : 'ignored';
+  }
+
+  purgeExpired(now = Date.now()) {
+    for (const [k, c] of this.map) if (c.expiresAt !== null && c.expiresAt <= now) this.map.delete(k);
+  }
+
+  #matches(c, url, now) {
+    if (c.expiresAt !== null && c.expiresAt <= now) return false;
+    const host = canonHost(url.hostname);
+    if (c.hostOnly ? host !== c.domain : !domainMatch(host, c.domain)) return false;
+    if (!pathMatch(url.pathname || '/', c.path)) return false;
+    if (c.secure && !isSecureUrl(url)) return false;
+    return true;
+  }
+
+  /**
+   * Cookies to send with a request.
+   * @param {string|URL} requestUrl
+   * @param {{now?:number, context?:'same-site'|'cross-site-navigation'|'cross-site-subresource'}} [o]
+   *   context default 'same-site'. Strict only same-site; Lax/unspecified also
+   *   cross-site top-level navigation; None always.
+   */
+  getCookiesForRequest(requestUrl, o = {}) {
+    const now = o.now ?? Date.now();
+    const context = o.context ?? 'same-site';
+    const url = requestUrl instanceof URL ? requestUrl : new URL(requestUrl);
+    const out = [];
+    for (const c of this.map.values()) {
+      if (!this.#matches(c, url, now)) continue;
+      if (context !== 'same-site') {
+        if (c.sameSite === 'strict') continue;
+        if (c.sameSite !== 'none' && context === 'cross-site-subresource') continue;
+      }
+      out.push(c);
+    }
+    out.sort((a, b) => b.path.length - a.path.length || a.createdAt - b.createdAt);
+    return out;
+  }
+
+  /** Value for the "Cookie" request header, or '' if none. */
+  headerFor(requestUrl, o = {}) {
+    return this.getCookiesForRequest(requestUrl, o).map((c) => `${c.name}=${c.value}`).join('; ');
+  }
+
+  /**
+   * Cookie header for a HOST, ignoring Path. DNR rules cannot vary by path, so
+   * v0.1 over-sends path-scoped cookies (known gap G-PATH) rather than
+   * under-sending (under-sending breaks logins).
+   * @param {string} host  e.g. "app.example.com"
+   * @param {{now?:number, secure?:boolean, context?:string}} [o] secure default true
+   */
+  headerForHost(host, o = {}) {
+    const now = o.now ?? Date.now();
+    const secure = o.secure ?? true;
+    const context = o.context ?? 'same-site';
+    const h = canonHost(host);
+    const out = [];
+    for (const c of this.map.values()) {
+      if (c.expiresAt !== null && c.expiresAt <= now) continue;
+      if (c.hostOnly ? h !== c.domain : !domainMatch(h, c.domain)) continue;
+      if (c.secure && !secure) continue;
+      if (context !== 'same-site') {
+        if (c.sameSite === 'strict') continue;
+        if (c.sameSite !== 'none' && context === 'cross-site-subresource') continue;
+      }
+      out.push(c);
+    }
+    out.sort((a, b) => b.path.length - a.path.length || a.createdAt - b.createdAt);
+    return out.map((c) => `${c.name}=${c.value}`).join('; ');
+  }
+
+  /** What document.cookie should return: same-site, non-HttpOnly only. */
+  documentCookie(pageUrl, now = Date.now()) {
+    const url = pageUrl instanceof URL ? pageUrl : new URL(pageUrl);
+    return this.getCookiesForRequest(url, { now, context: 'same-site' })
+      .filter((c) => !c.httpOnly).map((c) => `${c.name}=${c.value}`).join('; ');
+  }
+
+  /** document.cookie = "..." . HttpOnly cannot be set or overwritten from JS. */
+  setFromDocument(str, pageUrl, now = Date.now()) {
+    const url = pageUrl instanceof URL ? pageUrl : new URL(pageUrl);
+    const c = parseSetCookie(str, url, now);
+    if (!c || c.httpOnly) return 'ignored';
+    const old = this.map.get(keyOf(c));
+    if (old && old.httpOnly) return 'ignored';
+    return this.set(c, now);
+  }
+}
+
+/* KNOWN GAPS (acceptable for v0.1, track as issues):
+ * - Partitioned (CHIPS) cookies: attribute ignored, treated as unpartitioned.
+ * - Public suffix list is a stub: replace via setPublicSuffixCheck(tldts-based).
+ * - Cookie count limits per domain (~180) and total size not enforced.
+ * - Expires date parsing relies on Date.parse (good enough for real servers).
+ * - "Priority" attribute ignored.
+ */
+----- END FILE: src/adapters/chromium/cookiejar.js -----
+
+----- BEGIN FILE: src/adapters/chromium/dnr.js -----
+// src/adapters/chromium/dnr.js   Pure rule builder. No browser APIs.
+// Binds ONE tab to ONE container's cookies using declarativeNetRequest SESSION
+// rules (the tabIds condition is only valid in session rules).
+
+export const RESOURCE_TYPES = [
+  'main_frame', 'sub_frame', 'stylesheet', 'script', 'image', 'font',
+  'object', 'xmlhttprequest', 'ping', 'media', 'websocket', 'other',
+];
+export const PRIORITY_BASE = 1;   // strip real cookies + Set-Cookie for the tab
+export const PRIORITY_HOST = 10;  // + number of host labels (more specific wins)
+
+const labels = (h) => h.split('.').length;
+
+/**
+ * @param {{ tabId:number, firstRuleId:number,
+ *           hosts: Array<{host:string, first:string, third:string}> }} p
+ *   hosts[].first = Cookie header for first-party requests to that host
+ *   hosts[].third = Cookie header for third-party requests (SameSite=None only)
+ * @returns {{ rules: object[], ruleIds: number[], nextRuleId: number }}
+ */
+export function buildTabRules({ tabId, firstRuleId, hosts }) {
+  let id = firstRuleId;
+  const rules = [];
+  const stripResponse = [{ header: 'set-cookie', operation: 'remove' }];
+
+  rules.push({
+    id: id++, priority: PRIORITY_BASE,
+    action: {
+      type: 'modifyHeaders',
+      requestHeaders: [{ header: 'cookie', operation: 'remove' }],
+      responseHeaders: stripResponse,
+    },
+    condition: { tabIds: [tabId], resourceTypes: RESOURCE_TYPES },
+  });
+
+  for (const h of hosts) {
+    const host = h.host.toLowerCase();
+    for (const [domainType, value] of [['firstParty', h.first], ['thirdParty', h.third]]) {
+      if (!value) continue; // nothing to send: the base rule already strips
+      rules.push({
+        id: id++, priority: PRIORITY_HOST + labels(host),
+        action: {
+          type: 'modifyHeaders',
+          requestHeaders: [{ header: 'cookie', operation: 'set', value }],
+          responseHeaders: stripResponse, // defensive duplicate, see spike S-03
+        },
+        condition: { tabIds: [tabId], requestDomains: [host], domainType, resourceTypes: RESOURCE_TYPES },
+      });
+    }
+  }
+  return { rules, ruleIds: rules.map((r) => r.id), nextRuleId: id };
+}
+
+/** Argument object for chrome.declarativeNetRequest.updateSessionRules */
+export function replaceTabRulesPayload(oldRuleIds, newRules) {
+  return { removeRuleIds: oldRuleIds, addRules: newRules };
+}
+----- END FILE: src/adapters/chromium/dnr.js -----
+
+----- BEGIN FILE: test/unit/cookiejar.test.js -----
+// test/unit/cookiejar.test.js   run: node --test test/unit
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CookieJar, parseSetCookie, domainMatch, pathMatch, defaultPath,
+} from '../../src/adapters/chromium/cookiejar.js';
+
+const NOW = 1_700_000_000_000;
+const U = 'https://app.example.com/a/b/c';
+
+test('domainMatch / pathMatch / defaultPath', () => {
+  assert.ok(domainMatch('a.example.com', 'example.com'));
+  assert.ok(domainMatch('example.com', 'example.com'));
+  assert.ok(!domainMatch('badexample.com', 'example.com'));
+  assert.ok(!domainMatch('example.com', 'a.example.com'));
+  assert.ok(!domainMatch('1.2.3.4', '3.4'));
+  assert.ok(pathMatch('/a/b', '/a'));
+  assert.ok(pathMatch('/a', '/a'));
+  assert.ok(pathMatch('/a/', '/a/'));
+  assert.ok(!pathMatch('/ab', '/a'));
+  assert.equal(defaultPath('/a/b/c'), '/a/b');
+  assert.equal(defaultPath('/a'), '/');
+  assert.equal(defaultPath('/'), '/');
+});
+
+test('parse basic cookie: host-only, default path', () => {
+  const c = parseSetCookie('sid=abc123; HttpOnly; Secure; SameSite=Lax', U, NOW);
+  assert.equal(c.name, 'sid'); assert.equal(c.value, 'abc123');
+  assert.equal(c.domain, 'app.example.com'); assert.equal(c.hostOnly, true);
+  assert.equal(c.path, '/a/b'); assert.equal(c.httpOnly, true);
+  assert.equal(c.secure, true); assert.equal(c.sameSite, 'lax');
+  assert.equal(c.expiresAt, null);
+});
+
+test('Domain attribute widens scope; mismatched domain is rejected', () => {
+  const ok = parseSetCookie('x=1; Domain=.example.com; Path=/', U, NOW);
+  assert.equal(ok.domain, 'example.com'); assert.equal(ok.hostOnly, false);
+  assert.equal(parseSetCookie('x=1; Domain=other.com', U, NOW), null);
+  assert.equal(parseSetCookie('x=1; Domain=com', 'https://example.com/', NOW), null); // public suffix
+});
+
+test('Max-Age beats Expires; Max-Age<=0 means delete; 400 day cap', () => {
+  const a = parseSetCookie('x=1; Max-Age=60; Expires=Wed, 01 Jan 2100 00:00:00 GMT', U, NOW);
+  assert.equal(a.expiresAt, NOW + 60_000);
+  assert.equal(parseSetCookie('x=1; Max-Age=0', U, NOW).expiresAt, 0);
+  const far = parseSetCookie('x=1; Max-Age=999999999', U, NOW);
+  assert.equal(far.expiresAt, NOW + 400 * 24 * 3600 * 1000);
+});
+
+test('Secure / SameSite=None / prefixes validation', () => {
+  assert.equal(parseSetCookie('x=1; Secure', 'http://example.com/', NOW), null);
+  assert.equal(parseSetCookie('x=1; SameSite=None', U, NOW), null); // None needs Secure
+  assert.ok(parseSetCookie('x=1; Secure; SameSite=None', U, NOW));
+  assert.equal(parseSetCookie('__Secure-x=1', U, NOW), null);
+  assert.ok(parseSetCookie('__Secure-x=1; Secure', U, NOW));
+  assert.equal(parseSetCookie('__Host-x=1; Secure; Path=/; Domain=example.com', U, NOW), null);
+  assert.equal(parseSetCookie('__Host-x=1; Secure; Path=/a', U, NOW), null);
+  assert.ok(parseSetCookie('__Host-x=1; Secure; Path=/', U, NOW));
+});
+
+test('localhost is treated as a secure context for Secure cookies', () => {
+  assert.ok(parseSetCookie('x=1; Secure', 'http://localhost:4000/', NOW));
+  assert.ok(parseSetCookie('x=1; Secure', 'http://app.localhost:4000/', NOW));
+});
+
+test('malformed headers are ignored', () => {
+  assert.equal(parseSetCookie('novalue', U, NOW), null);
+  assert.equal(parseSetCookie('=', U, NOW), null);
+  assert.equal(parseSetCookie('a=' + 'x'.repeat(5000), U, NOW), null);
+});
+
+test('jar: store, overwrite keeps createdAt, delete by Max-Age=0', () => {
+  const jar = new CookieJar();
+  assert.equal(jar.storeFromHeader('a=1; Path=/', U, NOW), 'stored');
+  assert.equal(jar.storeFromHeader('a=2; Path=/', U, NOW + 5), 'stored');
+  const [c] = jar.toJSON();
+  assert.equal(c.value, '2'); assert.equal(c.createdAt, NOW);
+  assert.equal(jar.storeFromHeader('a=; Path=/; Max-Age=0', U, NOW + 10), 'deleted');
+  assert.equal(jar.toJSON().length, 0);
+  assert.equal(jar.storeFromHeader('zzz=1; Max-Age=0', U, NOW), 'ignored');
+});
+
+test('request header: domain/path/secure filtering and ordering', () => {
+  const jar = new CookieJar();
+  jar.storeFromHeader('root=1; Path=/', 'https://app.example.com/', NOW);
+  jar.storeFromHeader('deep=2; Path=/a/b', 'https://app.example.com/a/b/c', NOW + 1);
+  jar.storeFromHeader('dom=3; Domain=example.com; Path=/', 'https://app.example.com/', NOW + 2);
+  jar.storeFromHeader('ho=4; Path=/', 'https://example.com/', NOW + 3);
+  const h = jar.headerFor('https://app.example.com/a/b/c', { now: NOW + 10 });
+  assert.equal(h, 'deep=2; root=1; dom=3'); // longer path first, then oldest first
+  assert.equal(jar.headerFor('https://example.com/', { now: NOW + 10 }), 'dom=3; ho=4');
+  assert.equal(jar.headerFor('https://other.com/', { now: NOW + 10 }), '');
+});
+
+test('expired cookies are not sent', () => {
+  const jar = new CookieJar();
+  jar.storeFromHeader('a=1; Max-Age=10', U, NOW);
+  assert.equal(jar.headerFor(U, { now: NOW + 5_000 }), 'a=1');
+  assert.equal(jar.headerFor(U, { now: NOW + 11_000 }), '');
+});
+
+test('SameSite handling by request context', () => {
+  const jar = new CookieJar();
+  jar.storeFromHeader('s=1; SameSite=Strict', U, NOW);
+  jar.storeFromHeader('l=1; SameSite=Lax', U, NOW + 1);
+  jar.storeFromHeader('u=1', U, NOW + 2); // unspecified => lax-like
+  jar.storeFromHeader('n=1; SameSite=None; Secure', U, NOW + 3);
+  const names = (ctx) => jar.getCookiesForRequest(U, { now: NOW + 9, context: ctx }).map((c) => c.name).sort();
+  assert.deepEqual(names('same-site'), ['l', 'n', 's', 'u']);
+  assert.deepEqual(names('cross-site-navigation'), ['l', 'n', 'u']);
+  assert.deepEqual(names('cross-site-subresource'), ['n']);
+});
+
+test('document.cookie hides HttpOnly and cannot set/overwrite HttpOnly', () => {
+  const jar = new CookieJar();
+  jar.storeFromHeader('sid=SECRET; HttpOnly; Path=/', 'https://example.com/', NOW);
+  jar.storeFromHeader('csrf=T1; Path=/', 'https://example.com/', NOW + 1);
+  assert.equal(jar.documentCookie('https://example.com/', NOW + 2), 'csrf=T1');
+  assert.equal(jar.setFromDocument('sid=HACK', 'https://example.com/', NOW + 3), 'ignored');
+  assert.equal(jar.setFromDocument('x=1; HttpOnly', 'https://example.com/', NOW + 3), 'ignored');
+  assert.equal(jar.setFromDocument('theme=dark; Path=/', 'https://example.com/', NOW + 3), 'stored');
+  assert.equal(jar.headerFor('https://example.com/', { now: NOW + 4 }), 'sid=SECRET; csrf=T1; theme=dark');
+});
+
+test('serialization round trip preserves behaviour (restart persistence)', () => {
+  const jar = new CookieJar();
+  jar.storeFromHeader('sid=1; HttpOnly; Path=/; Max-Age=3600', U, NOW);
+  const restored = new CookieJar(JSON.parse(JSON.stringify(jar.toJSON())));
+  assert.equal(restored.headerFor(U, { now: NOW + 1 }), jar.headerFor(U, { now: NOW + 1 }));
+});
+
+test('two jars never share state (container isolation at data level)', () => {
+  const a = new CookieJar(); const b = new CookieJar();
+  a.storeFromHeader('sid=alice; Path=/', 'https://github.com/', NOW);
+  b.storeFromHeader('sid=bob; Path=/', 'https://github.com/', NOW);
+  assert.equal(a.headerFor('https://github.com/', { now: NOW }), 'sid=alice');
+  assert.equal(b.headerFor('https://github.com/', { now: NOW }), 'sid=bob');
+});
+
+test('headerForHost ignores path, honours domain/secure/expiry/SameSite', () => {
+  const jar = new CookieJar();
+  jar.storeFromHeader('deep=1; Path=/a/b', 'https://app.example.com/a/b/c', NOW);
+  jar.storeFromHeader('dom=2; Domain=example.com; Path=/', 'https://app.example.com/', NOW + 1);
+  jar.storeFromHeader('ho=3; Path=/', 'https://example.com/', NOW + 2);
+  jar.storeFromHeader('tp=4; Secure; SameSite=None', 'https://app.example.com/', NOW + 3);
+  jar.storeFromHeader('old=5; Max-Age=1', 'https://app.example.com/', NOW + 4);
+  assert.equal(jar.headerForHost('app.example.com', { now: NOW + 10_000 }), 'deep=1; dom=2; tp=4');
+  assert.equal(jar.headerForHost('example.com', { now: NOW + 10_000 }), 'dom=2; ho=3');
+  assert.equal(jar.headerForHost('app.example.com', { now: NOW + 10_000, context: 'cross-site-subresource' }), 'tp=4');
+});
+----- END FILE: test/unit/cookiejar.test.js -----
+
+----- BEGIN FILE: test/unit/dnr.test.js -----
+// test/unit/dnr.test.js
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildTabRules, replaceTabRulesPayload, PRIORITY_BASE } from '../../src/adapters/chromium/dnr.js';
+import { CookieJar } from '../../src/adapters/chromium/cookiejar.js';
+
+test('base rule always present, scoped to the tab', () => {
+  const { rules, ruleIds, nextRuleId } = buildTabRules({ tabId: 7, firstRuleId: 100, hosts: [] });
+  assert.equal(rules.length, 1);
+  assert.equal(rules[0].priority, PRIORITY_BASE);
+  assert.deepEqual(rules[0].condition.tabIds, [7]);
+  assert.deepEqual(rules[0].action.requestHeaders, [{ header: 'cookie', operation: 'remove' }]);
+  assert.deepEqual(ruleIds, [100]); assert.equal(nextRuleId, 101);
+});
+
+test('host rules: unique ids, specificity priority, skip empty values', () => {
+  const { rules, ruleIds } = buildTabRules({
+    tabId: 3, firstRuleId: 10,
+    hosts: [
+      { host: 'example.com', first: 'a=1', third: '' },
+      { host: 'app.example.com', first: 'a=1; b=2', third: 'n=1' },
+    ],
+  });
+  assert.equal(new Set(ruleIds).size, ruleIds.length);
+  assert.equal(rules.length, 1 + 1 + 2);
+  const byHost = rules.filter((r) => r.condition.requestDomains);
+  const p = (h) => byHost.find((r) => r.condition.requestDomains[0] === h).priority;
+  assert.ok(p('app.example.com') > p('example.com'));
+  const setVals = byHost.map((r) => r.action.requestHeaders[0].value);
+  assert.ok(setVals.includes('a=1; b=2') && setVals.includes('n=1') && setVals.includes('a=1'));
+  assert.ok(byHost.every((r) => r.action.requestHeaders[0].operation === 'set'));
+  assert.ok(rules.every((r) => r.condition.tabIds[0] === 3));
+});
+
+test('jar -> rules end to end (two containers, same host, different values)', () => {
+  const mk = (user) => {
+    const jar = new CookieJar();
+    jar.storeFromHeader(`sid=${user}; Path=/; HttpOnly`, 'https://github.com/', 1);
+    return buildTabRules({
+      tabId: user === 'alice' ? 1 : 2, firstRuleId: 1,
+      hosts: [{ host: 'github.com', first: jar.headerForHost('github.com', { now: 2 }), third: '' }],
+    }).rules;
+  };
+  const a = mk('alice'); const b = mk('bob');
+  assert.equal(a[1].action.requestHeaders[0].value, 'sid=alice');
+  assert.equal(b[1].action.requestHeaders[0].value, 'sid=bob');
+  assert.deepEqual(a[1].condition.tabIds, [1]); assert.deepEqual(b[1].condition.tabIds, [2]);
+});
+
+test('replace payload shape', () => {
+  assert.deepEqual(replaceTabRulesPayload([1, 2], [{ id: 3 }]), { removeRuleIds: [1, 2], addRules: [{ id: 3 }] });
+});
+----- END FILE: test/unit/dnr.test.js -----
+
+----- BEGIN FILE: test/server/server.js -----
+// test/server/server.js   run: PORT=4000 node test/server/server.js
+// Zero-dependency multi-account test site. Use hosts like
+//   http://localhost:4000  http://app.localhost:4000  http://other.localhost:4000
+// (*.localhost resolves to loopback in Chromium and Firefox).
+import http from 'node:http';
+import crypto from 'node:crypto';
+
+const PORT = Number(process.env.PORT || 4000);
+const rid = () => crypto.randomBytes(6).toString('hex');
+const parseCookies = (h = '') =>
+  Object.fromEntries(h.split(';').map((s) => s.trim()).filter(Boolean).map((s) => {
+    const i = s.indexOf('='); return [s.slice(0, i), s.slice(i + 1)];
+  }));
+const page = (body) => `<!doctype html><meta charset="utf-8"><title>test site</title>${body}`;
+
+http.createServer((req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  const cookies = parseCookies(req.headers.cookie);
+  const user = cookies.sid ? cookies.sid.split('.')[0] : null;
+  const send = (code, type, body, headers = {}) => {
+    res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', ...headers });
+    res.end(body);
+  };
+
+  if (url.pathname === '/login') {            // GET /login?user=alice  -> 302 /home
+    const u = (url.searchParams.get('user') || 'anon').replace(/[^a-z0-9_-]/gi, '');
+    return send(302, 'text/plain', 'redirecting', {
+      Location: '/home',
+      'Set-Cookie': [
+        `sid=${u}.${rid()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400`,
+        `csrf=${rid()}; Path=/; SameSite=Lax; Max-Age=86400`,
+        `sessiononly=${u}; Path=/`,             // session cookie (no expiry)
+      ],
+    });
+  }
+  if (url.pathname === '/logout') {
+    return send(302, 'text/plain', 'bye', {
+      Location: '/home',
+      'Set-Cookie': ['sid=; Path=/; Max-Age=0', 'csrf=; Path=/; Max-Age=0', 'sessiononly=; Path=/; Max-Age=0'],
+    });
+  }
+  if (url.pathname === '/whoami') {
+    return send(200, 'application/json', JSON.stringify({ user, cookieHeader: req.headers.cookie || '' }));
+  }
+  if (url.pathname === '/home') {
+    return send(200, 'text/html', page(`
+      <h1 id="user">${user ?? 'logged-out'}</h1>
+      <pre id="doc-cookie"></pre><pre id="ls"></pre><pre id="whoami"></pre>
+      <script>
+        const who = ${JSON.stringify(user)};
+        if (who && !localStorage.getItem('owner')) localStorage.setItem('owner', who);
+        document.cookie = 'jsflag=' + (who || 'none') + '; Path=/; Max-Age=86400';
+        document.getElementById('doc-cookie').textContent = document.cookie;
+        document.getElementById('ls').textContent = 'localStorage.owner=' + localStorage.getItem('owner');
+        fetch('/whoami').then(r => r.json()).then(j => {
+          document.getElementById('whoami').textContent = JSON.stringify(j);
+        });
+      </script>
+      <a href="/login?user=alice">login alice</a> <a href="/login?user=bob">login bob</a>
+      <a href="/logout">logout</a>`));
+  }
+  if (url.pathname === '/early') {           // spike S-08: is the shim there before page scripts?
+    return send(200, 'text/html', page(`<script>window.__early = !!window.__acShim;</script>
+      <h1 id="early"></h1><script>document.getElementById('early').textContent = String(window.__early);</script>`));
+  }
+  send(200, 'text/html', page('<a href="/home">home</a>'));
+}).listen(PORT, () => console.log(`test site on http://localhost:${PORT}`));
+----- END FILE: test/server/server.js -----
+
+Known gaps of the reference code (tracked, not bugs): see the comment at the
+end of cookiejar.js plus G-PATH / G-SUBHOST in section 13.
+
+
+================================================================================
+23. PHASE 0 SPIKE - TURN EVERY [VERIFY] INTO A FACT
+================================================================================
+23.1 Setup
+  - Terminal 1: `PORT=4000 node test/server/server.js`
+  - Hosts to use: http://localhost:4000, http://app.localhost:4000,
+    http://other.localhost:4000 (these resolve to loopback; if your browser
+    does not, add hosts-file entries).
+  - Load the spike extension (23.3) unpacked in Chrome/Edge/Brave. Run each
+    test below, record PASS/FAIL + measurements in memory.md "Spike results".
+  - Automation (optional): Playwright chromium.launchPersistentContext(dir,
+    { headless:false, args:['--disable-extensions-except='+ext,
+    '--load-extension='+ext] }); get the worker via
+    context.serviceWorkers() or waitForEvent('serviceworker'); call
+    serviceWorker.evaluate(() => spike.bindTab(...)). Extensions need a headed
+    or "new headless" Chromium; under CI use xvfb-run. [VERIFY on your setup]
+
+23.2 Tests
+  ID    Question                               Procedure                      Pass criterion
+  ----  -------------------------------------  -----------------------------  ---------------------------
+  S-01  Can a tab-scoped DNR session rule      Open tab T on app.localhost.   GET /whoami in T returns
+        SET the Cookie request header?         spike.bindTab(T.id,            cookieHeader exactly
+                                               'app.localhost','sid=zed.1').  "sid=zed.1".
+  S-02  Does remove strip real-store cookies?  Set real cookie via            With only the base rule
+        (base rule only)                       chrome.cookies.set(sid=real).   (bindTab with empty value)
+                                               bindTab(T.id,'x','').          /whoami cookieHeader is "".
+  S-03  Do base(remove)+host(set) combine      As S-01 but with real cookie   cookieHeader is exactly
+        correctly by priority?                 sid=real present in the store. "sid=zed.1" (no real, no
+                                                                              duplicate).
+  S-04  Does DNR strip Set-Cookie responses?   In bound tab visit /login?     chrome.cookies.getAll({url})
+                                               user=alice (302 -> /home).     returns none of sid, csrf,
+                                                                              sessiononly.
+  S-05  Does observe-only onHeadersReceived    Same visit as S-04, read       3 entries with
+        with extraHeaders expose Set-Cookie    spike.log.                     setCookieCount 3 for the
+        (incl. on the 302)?                                                   /login response.
+  S-06  Redirect race: does the login           Automate 50 iterations:       0 failures out of 50.
+        redirect land logged in?               clear jar+rules, bind with     Also record
+                                               empty jar, visit /login?user=  updateSessionRules ms
+                                               alice, apply Set-Cookie via a  (p50/p95).
+                                               naive handler -> updateSession
+                                               Rules, assert /home shows alice.
+  S-07  Two tabs, same window, same site,      Tabs A,B on app.localhost      A shows alice, B shows bob
+        two accounts?                          bound with different values;   after reload; real store
+                                               log in each.                   has neither.
+  S-08  Does MAIN-world injection run          Open /early in a bound tab 100 /early shows "true" in
+        before page scripts?                   times (spike marker           100 of 100 loads.
+                                               window.__acShim).
+  S-09  Is the rule installed in time for a    From a bound tab click         New tab's first request to
+        new tab spawned by window.open /       target=_blank link and         /whoami shows the container
+        target=_blank?                         window.open(url) 50 times      cookie in 50 of 50 (or
+                                               with an onCreated handler      record the failure rate).
+                                               that binds + refreshes rules.
+  S-10  Session-rule capacity and speed        spike.capacity(1000/5000).     Record ok/error and ms. Need
+                                                                              >= 1000 rules working.
+  S-11  Do WebSocket requests get rewritten    Page opens ws to a local echo  Server sees the bound
+        cookies? (optional)                    server that prints the Cookie  cookie header.
+                                               header.
+  S-12  Do tab groups + titles survive a full  Create 2 groups with titles,   After restart
+        browser restart (session restore on)?  quit the browser completely,    tabGroups.query() returns
+                                               reopen same profile.           the same titles/colors.
+
+23.3 Spike extension
+  Files: spike/manifest.json, spike/background.js (below). Manifest:
+    { "manifest_version": 3, "name": "AC Spike", "version": "0.0.1",
+      "permissions": ["declarativeNetRequest","declarativeNetRequestFeedback",
+        "webRequest","cookies","tabs","tabGroups","scripting","webNavigation",
+        "storage"],
+      "host_permissions": ["<all_urls>"],
+      "background": { "service_worker": "background.js" } }
+  (declarativeNetRequestFeedback is for debugging only: it enables
+   getMatchedRules(). NEVER ship it.)
+
+----- BEGIN FILE: spike/background.js -----
+// spike/background.js  - THROWAWAY. Exposes helpers on `self.spike` so a human
+// (SW DevTools console) or Playwright (serviceWorker.evaluate) can run S-xx.
+// NOTE: written without access to a browser; expect small fixes (R11).
+const api = chrome;
+const log = [];
+let seq = 1000;
+
+self.spike = {
+  log,
+  /** S-01/S-02/S-03: bind a tab so requests to `host` carry `cookieValue`. */
+  async bindTab(tabId, host, cookieValue) {
+    const types = ['main_frame','sub_frame','xmlhttprequest','script','image','websocket','other'];
+    const base = { id: seq++, priority: 1,
+      action: { type: 'modifyHeaders',
+        requestHeaders: [{ header: 'cookie', operation: 'remove' }],
+        responseHeaders: [{ header: 'set-cookie', operation: 'remove' }] },
+      condition: { tabIds: [tabId], resourceTypes: types } };
+    const set = { id: seq++, priority: 11,
+      action: { type: 'modifyHeaders',
+        requestHeaders: [{ header: 'cookie', operation: 'set', value: cookieValue }],
+        responseHeaders: [{ header: 'set-cookie', operation: 'remove' }] },
+      condition: { tabIds: [tabId], requestDomains: [host], resourceTypes: types } };
+    const t0 = performance.now();
+    await api.declarativeNetRequest.updateSessionRules({ addRules: cookieValue ? [base, set] : [base] });
+    return { ms: performance.now() - t0, ids: [base.id, set.id] };
+  },
+  async clearRules() {
+    const rules = await api.declarativeNetRequest.getSessionRules();
+    await api.declarativeNetRequest.updateSessionRules({ removeRuleIds: rules.map((r) => r.id) });
+    return rules.length;
+  },
+  /** S-10: add n trivial rules, report success and time. */
+  async capacity(n) {
+    const rules = Array.from({ length: n }, () => ({ id: seq++, priority: 1,
+      action: { type: 'modifyHeaders', requestHeaders: [{ header: 'x-spike', operation: 'set', value: '1' }] },
+      condition: { tabIds: [999999], resourceTypes: ['xmlhttprequest'] } }));
+    const t0 = performance.now();
+    try { await api.declarativeNetRequest.updateSessionRules({ addRules: rules });
+      return { ok: true, n, ms: performance.now() - t0 };
+    } catch (e) { return { ok: false, n, error: String(e) }; }
+  },
+};
+
+// S-05: do we see Set-Cookie in an observe-only listener?
+api.webRequest.onHeadersReceived.addListener((d) => {
+  const sc = (d.responseHeaders || []).filter((h) => h.name.toLowerCase() === 'set-cookie');
+  log.push({ t: Date.now(), url: d.url, tabId: d.tabId, status: d.statusCode, setCookieCount: sc.length });
+}, { urls: ['<all_urls>'] }, ['responseHeaders', 'extraHeaders']);
+
+// S-08: inject a marker into MAIN world as early as possible.
+api.webNavigation.onCommitted.addListener((d) => {
+  api.scripting.executeScript({
+    target: { tabId: d.tabId, frameIds: [d.frameId] }, world: 'MAIN', injectImmediately: true,
+    func: () => { window.__acShim = { version: 'spike' }; },
+  }).catch((e) => log.push({ err: String(e) }));
+});
+----- END FILE: spike/background.js -----
+
+  This spike file was syntax-checked but NOT run in a browser: treat failures
+  as expected learning, fix, and note them (R11).
+
+23.4 Decision matrix (record in memory.md under "Decisions", update D13)
+  Result                                           Decision
+  -----------------------------------------------  ----------------------------
+  S-01..S-04, S-06, S-07 pass                      GO Strategy B (DNR per tab).
+  S-06 fails (race) but S-01..S-04 pass            Try mitigation (b) in 7.1
+                                                   (hybrid scratch store) and
+                                                   re-run S-06; if still failing
+                                                   -> Strategy A (7.1b) for v0.1
+                                                   and report to the user.
+  S-01 or S-03 fails                               Strategy A (7.1b) or Part 17
+                                                   fallbacks; report to the
+                                                   user before building more.
+  S-08 fails                                       Use registerContentScripts
+                                                   (world MAIN, document_start)
+                                                   for the shim code and deliver
+                                                   cfg via a synchronous
+                                                   channel to be designed;
+                                                   report to the user.
+  S-09 fails sometimes                             Accept for v0.1, list under
+                                                   Known Issues, and add the
+                                                   re-navigate-once workaround.
+  S-12 fails                                       Persist a per-window layout
+                                                   snapshot (url list + cid) in
+                                                   storage.local and rebuild
+                                                   groups at startup.
+  S-10 < 1000 rules                                Reduce hosts per tab; use
+                                                   fewer, broader rules.
+  STOP AFTER THIS PHASE and show the results table to the user whenever the
+  decision is not a plain "GO Strategy B".
+
+
+================================================================================
+24. TASK LIST (work queue; do in order; update memory.md after each)
+================================================================================
+Format: ID | title | depends | files | definition of done (DoD)
+
+PHASE 1 - CORE + FIREFOX
+T-101 | Scaffold | -
+      | package.json (scripts: build, test, test:e2e, lint:firefox),
+      | build.mjs (esbuild iife bundles per D3; copy manifest.<target>.json to
+      | dist/<target>/manifest.json), manifest.chromium.json,
+      | manifest.firefox.json (section 10 + content_scripts, see there),
+      | icons placeholders, .gitignore
+      | DoD: `npm run build` creates dist/chromium and dist/firefox, each
+      |      with manifest.json and bundles; `npx web-ext lint -s dist/firefox`
+      |      reports 0 errors.
+T-102 | Install reference code | T-101
+      | copy section 22 files verbatim to the given paths
+      | DoD: `npm test` -> 19 tests pass.
+T-103 | storage + errors | T-102
+      | src/core/storage.js, src/core/errors.js, test/unit/storage.test.js
+      | DoD: tests with a fake api (get/set for local+session) pass.
+T-104 | registry | T-103
+      | src/core/registry.js, src/core/constants.js, test/unit/registry.test.js
+      | DoD: >= 12 tests: create/update/remove, name trim, case-insensitive
+      |      uniqueness, max 32, invalid color/icon, id format and never
+      |      reused, order stability, update to taken name -> NAME_TAKEN.
+T-105 | messaging | T-104
+      | src/core/messaging.js, test/unit/messaging.test.js
+      | DoD: tests: unknown type -> BAD_REQUEST, invalid payload, UI-only vs
+      |      BRIDGE-only senders (FORBIDDEN_SENDER), handler exception ->
+      |      INTERNAL without leaking details, response shape always valid.
+T-106 | Firefox adapter | T-105
+      | src/core/adapter.js, src/adapters/firefox.js,
+      | test/unit/firefox-adapter.test.js (fake contextualIdentities)
+      | DoD: unit tests for create/update/delete/openTab/getContainerOfTab/
+      |      moveTab mapping (D7 color mapping, D8 icon keys).
+T-107 | Background + UI | T-106
+      | src/background.js, src/popup/*, src/options/*
+      | DoD: `npx web-ext run -s dist/firefox` loads; manual checklist M-UI:
+      |      create, rename, recolor, delete, open tab in container, list
+      |      shows tab counts; no console errors; no inline scripts.
+T-108 | Firefox acceptance | T-107
+      | README.md (load instructions, both browsers)
+      | DoD (manual, record in memory.md): scenario 9.4 passes on the test
+      |      server (alice/bob in two containers, one window); restart Firefox
+      |      -> both still logged in; delete container wipes its login.
+
+PHASE 0 - CHROMIUM SPIKE
+T-201 | Spike harness | T-102 | spike/manifest.json, spike/background.js
+      | DoD: extension loads in Chromium without errors; test server running.
+T-202 | Run S-01..S-12 | T-201 | memory.md "Spike results"
+      | DoD: table with PASS/FAIL + numbers for every test (not "assumed").
+T-203 | Decision | T-202 | memory.md "Decisions", D13 outcome
+      | DoD: decision per 23.4 recorded; user informed if not plain GO.
+
+PHASE 2 - CHROMIUM COOKIE LAYER   (only after T-203 says GO or approved plan)
+T-301 | tabmap + groups | T-203 | src/adapters/chromium/tabmap.js, groups.js,
+      | tests with fake api | DoD: titleFor/D8/D9 tests, ensureGroup finds
+      | existing group by exact title, containerForGroup exact match.
+T-302 | jars | T-301 | jars.js + tests (fake storage, fake timers)
+      | DoD: debounce saves once, flushAll awaits, clear removes, restart
+      |      round trip returns identical header (I4 data level).
+T-303 | rules manager | T-302 | rules.js + tests with fake DNR api
+      | DoD: refreshTab issues ONE updateSessionRules with removeRuleIds=old
+      |      ids and addRules=new; calls for same tab are serialized; rule ids
+      |      never collide across tabs; removeTab clears; MAX_HOSTS_PER_TAB.
+T-304 | observer | T-303 | observe.js + tests
+      | DoD: stores Set-Cookie only for bound tabs; ignores tabId -1; handles
+      |      multiple headers and mixed case; triggers refreshContainer once.
+T-305 | ChromiumAdapter | T-304 | adapters/chromium/index.js
+      | DoD: unit tests for 21.3 order (assert call order with fakes: bind and
+      |      refreshTab happen BEFORE the navigation tabs.update); delete flow
+      |      21.7; moveTab; clearData.
+T-306 | Binding events | T-305 | background.js listeners (21.2)
+      | DoD: unit tests with fake event emitters for group changes, rename,
+      |      removal, opener inheritance.
+T-307 | Recovery + ensureReady | T-306 | startup code (21.1, 21.6)
+      | DoD: unit test simulates browser restart (fresh session storage, tabs
+      |      with new ids in groups with known titles) and asserts bindings,
+      |      rules, single reload; idempotent when run twice.
+T-308 | E2E Chromium | T-307 | test/e2e/containers.spec.js
+      | DoD: Playwright: (1) alice/bob two tabs one window, whoami per tab
+      |      (I1); (2) chrome.cookies.getAll shows no container cookie (I2);
+      |      (3) restart same profile dir -> both logins valid (I4);
+      |      (4) redirect-after-login 20 times, 0 failures; (5) delete
+      |      container removes tabs, group, rules (I5).
+
+PHASE 3 - PAGE SHIMS
+T-401 | bridge + handlers | T-308 | src/page/bridge.js, handlers shim.*
+      | DoD: unit tests: container id derived from sender.tab (I7), unbound
+      |      -> UNBOUND_TAB, spoofed container id in payload ignored.
+T-402 | shim-main P0 | T-401 | src/page/shim-main.js, tests
+      | DoD: serialization test (21.8), unit tests of namespacing helpers
+      |      (21.9) inside a fake window, e2e: I3 (localStorage owner differs
+      |      per container on same origin), document.cookie hides HttpOnly,
+      |      document.cookie write reaches the jar.
+T-403 | Ordering regression | T-402 | test/e2e/early.spec.js
+      | DoD: /early shows "true" in 100/100 loads (S-08 as permanent test).
+
+PHASE 4 - ROBUSTNESS (P0 remainder)
+T-501 | iframes, OAuth popups, move tab, drag between windows, service worker
+      | sleep test (force-stop worker, act, still correct), rule GC.
+      | DoD: e2e cases for each; results recorded; failures listed under
+      |      Known Issues, never hidden.
+
+PHASE 5 - P1 FEATURES (only after the user accepts P0)
+T-601 | IndexedDB/Cache/BroadcastChannel shims; assignments; context menu;
+      | shortcuts; strictCache. DoD per feature with tests.
+
+PHASE 6 - RELEASE
+T-701 | Hardening: permission audit (remove unused, remove
+      | declarativeNetRequestFeedback), security checklist R6 + I1-I8,
+      | privacy policy text, store listing text, README limitations.
+      | DoD: all invariants have a passing test; `npm run build` clean;
+      |      zip artifacts for both stores.
+
+
+================================================================================
+25. DEBUGGING PLAYBOOK (symptom -> likely cause -> how to check)
+================================================================================
+  Cookie header not changed in container tab
+    - rule not installed: await api.declarativeNetRequest.getSessionRules()
+    - wrong tabId (tab was replaced/prerendered): log tabmap vs details.tabId
+    - missing host permission or resource type not listed in the rule
+    - dev only: enable declarativeNetRequestFeedback, call getMatchedRules()
+  Logged out right after login (login loop)
+    - race (S-06): Set-Cookie captured but rules not yet updated; measure
+      updateSessionRules latency; apply mitigation from 23.4
+    - Secure cookie on plain http that is not localhost -> parse rejects it
+  Everything logged out after browser restart
+    - recover() did not run (ac.ready logic); jars not flushed before quit
+      (flush on tabs.onRemoved/onSuspend); groups not restored (session
+      restore off) -> user must enable "continue where you left off"
+  Group exists but tabs unbound after restart
+    - group title edited by user or emoji/name mismatch with titleFor()
+  Real cookie store gets container cookies (I2 broken)
+    - Set-Cookie not stripped (rule missing/priority) or document.cookie
+      shim not installed; check chrome.cookies.getAll({domain})
+  document.cookie empty or stale
+    - shim injected too late (S-08) or cfg.cookie snapshot not fresh
+  localStorage shared across containers
+    - shim missing in that frame (all_frames: sub frames need injection too)
+  Service worker "forgets" bindings
+    - state kept in variables; reload from storage; every handler calls
+      ensureReady()
+  Firefox: container tabs do not appear
+    - privacy.userContext.enabled false; missing contextualIdentities
+      permission; host permission not granted (see section 8 note)
+  Service worker never wakes for an event
+    - listener registered inside async code (R9) -> move to top level
+  Rule add fails with "id already used"
+    - ruleSeq not persisted/advanced; two refreshes interleaved (serialize
+      per tab)
+  Playwright cannot see the extension
+    - headless old mode; use headed/new headless and persistent context
+
+
+================================================================================
+26. SELF-REVIEW CHECKLIST AND memory.md TEMPLATE
+================================================================================
+Before declaring any task or phase done, answer each with evidence:
+  [ ] Did I run the tests and read the output (not assume)?
+  [ ] Does every new function have a test, including failure paths?
+  [ ] Did I keep browser-specific calls inside adapters?
+  [ ] Are all listeners registered at top level; every handler ensureReady()?
+  [ ] Any new permission, dependency, network call, or inline script? (must be
+      none unless the task says so)
+  [ ] Do cookie values appear in any log/error/UI message? (must be no)
+  [ ] Are I1-I8 still covered by passing tests?
+  [ ] Did I record new facts/surprises and update Known Issues honestly?
+  [ ] Did I mark unverified work as "NOT verified"?
+
+memory.md template (repo root; update with targeted edits, not rewrites)
+  # Account Containers - Memory
+  ## Overview            (one paragraph)
+  ## Tech Stack          (D1-D16 summary)
+  ## Project Structure   (key files only)
+  ## Decisions           (D13 outcome, deviations from the spec + why)
+  ## Spike results       (S-01..S-12 table: PASS/FAIL, numbers, browser+version)
+  ## Verified facts      (each [VERIFY] resolved, with evidence)
+  ## Completed           (task ids, newest first)
+  ## Next Steps         (max 7, top = next task id)
+  ## Known Issues       (G-PATH, G-SUBHOST, S-09 rate, etc.)
+  ## Last Session        (2-3 sentences)
+
+
+================================================================================
+END OF SPEC
+================================================================================

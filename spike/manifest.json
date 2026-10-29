@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "AC Spike",
+  "version": "0.0.1",
+  "permissions": [
+    "declarativeNetRequest",
+    "declarativeNetRequestFeedback",
+    "webRequest",
+    "cookies",
+    "tabs",
+    "tabGroups",
+    "scripting",
+    "webNavigation",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}
+
