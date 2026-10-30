@@ -81,13 +81,13 @@
       'border: none !important',
     ].join('; ');
 
-    // 2. On-hover container pill badge in top-right corner
+    // 2. Container pill badge docked in bottom-right corner (never blocks site profile/nav menus)
     const host = document.createElement('div');
     host.id = '__ac_container_root';
     host.style.cssText = [
       'position: fixed !important',
-      'top: 6px !important',
-      'right: 14px !important',
+      'bottom: 16px !important',
+      'right: 16px !important',
       'z-index: 2147483646 !important',
       'pointer-events: auto !important',
     ].join('; ');
@@ -102,29 +102,27 @@
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          background: rgba(18, 18, 22, 0.85);
+          background: rgba(18, 18, 22, 0.88);
           backdrop-filter: blur(12px);
           -webkit-backdrop-filter: blur(12px);
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+          border: 1px solid rgba(255, 255, 255, 0.15);
+          box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
           border-radius: 9999px;
           padding: 4px 10px;
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           font-size: 11px;
           font-weight: 500;
           color: #f4f4f5;
-          cursor: pointer;
           user-select: none;
-          opacity: 0.7;
-          transform: translateY(0);
+          opacity: 0.75;
           transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
         }
         .pill:hover {
           opacity: 1;
           background: rgba(24, 24, 29, 0.98);
           border-color: ${color};
-          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 0 10px ${color}40;
-          transform: translateY(2px);
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5), 0 0 12px ${color}50;
+          transform: translateY(-2px);
         }
         .dot {
           width: 7px;
@@ -132,7 +130,7 @@
           border-radius: 50%;
           background-color: ${color};
           flex-shrink: 0;
-          box-shadow: 0 0 6px ${color}80;
+          box-shadow: 0 0 6px ${color}90;
         }
         .icon {
           font-size: 12px;
@@ -145,7 +143,7 @@
           text-overflow: ellipsis;
         }
       </style>
-      <div class="pill" title="Account Container: ${name}">
+      <div class="pill" title="Account Container: ${name} (Isolated cookies & storage)">
         <span class="dot"></span>
         <span class="icon">${icon}</span>
         <span class="name">${name}</span>
@@ -167,11 +165,12 @@
     };
     attach();
 
-    // 3. Tab title indication
+    // 3. Tab title indication with emoji + container name (easy to distinguish 5 tabs of same site)
+    const titlePrefix = `${icon} [${name}]`;
     const updateTitle = () => {
-      if (document.title && !document.title.startsWith(`[${name}]`)) {
-        const cleanTitle = document.title.replace(/^\[.*?\]\s*/, '');
-        document.title = `[${name}] ${cleanTitle}`;
+      if (document.title && !document.title.startsWith(titlePrefix)) {
+        const cleanTitle = document.title.replace(/^([^\s\w\d\[\]]{1,4}\s*)?\[.*?\]\s*/u, '');
+        document.title = `${titlePrefix} ${cleanTitle}`;
       }
     };
     if (document.readyState === 'loading') {
@@ -186,6 +185,48 @@
         obs.observe(titleEl, { childList: true, subtree: true, characterData: true });
       }
     } catch (e) {}
+
+    // 4. Dynamic Favicon Container Color Dot
+    const updateFavicon = () => {
+      try {
+        const iconEl = document.querySelector('link[rel*="icon"]') || document.createElement('link');
+        iconEl.rel = 'icon';
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          try {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            ctx.drawImage(img, 0, 0, 32, 32);
+
+            // Draw container color dot in bottom-right corner
+            ctx.beginPath();
+            ctx.arc(24, 24, 6.5, 0, 2 * Math.PI);
+            ctx.fillStyle = '#18181b';
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.arc(24, 24, 5, 0, 2 * Math.PI);
+            ctx.fillStyle = color;
+            ctx.fill();
+
+            iconEl.href = canvas.toDataURL('image/png');
+            if (!iconEl.parentNode) document.head.appendChild(iconEl);
+          } catch {}
+        };
+        if (iconEl.href && !iconEl.href.startsWith('data:')) {
+          img.src = iconEl.href;
+        }
+      } catch {}
+    };
+    if (document.readyState === 'complete') {
+      updateFavicon();
+    } else {
+      window.addEventListener('load', updateFavicon);
+    }
   }
 
   // Signal to MAIN world that bridge is ready

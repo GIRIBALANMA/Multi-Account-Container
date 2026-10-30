@@ -43,7 +43,7 @@ const handlers = {
     const withCounts = await Promise.all(
       list.map(async (c) => {
         const tabs = await tabmap.tabsOf(c.id);
-        return { ...c, tabCount: tabs.length };
+        return { ...c, tabCount: tabs.length, tabIds: tabs };
       })
     );
     return { containers: withCounts };
@@ -90,6 +90,19 @@ const handlers = {
   'tab.move': async (msg) => {
     await ensureReady();
     await adapter.moveTab(msg.tabId, msg.containerId || null);
+    return {};
+  },
+
+  'tab.focus': async (msg) => {
+    if (msg.tabId) {
+      try {
+        await api.tabs.update(msg.tabId, { active: true });
+        const tab = await api.tabs.get(msg.tabId).catch(() => null);
+        if (tab?.windowId && api.windows?.update) {
+          await api.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        }
+      } catch {}
+    }
     return {};
   },
 
@@ -314,15 +327,15 @@ async function syncContextMenus() {
       if (!containers || containers.length === 0) return;
       api.contextMenus.create({
         id: 'ac-root',
-        title: 'Open link in container',
-        contexts: ['link'],
+        title: 'Open in container',
+        contexts: ['page', 'link'],
       });
       for (const c of containers) {
         api.contextMenus.create({
           id: `ac-c-${c.id}`,
           parentId: 'ac-root',
           title: `${ICON_EMOJI[c.icon] || '⚪'} ${c.name}`,
-          contexts: ['link'],
+          contexts: ['page', 'link'],
         });
       }
     });
@@ -332,9 +345,9 @@ async function syncContextMenus() {
 api.contextMenus?.onClicked?.addListener(async (info, tab) => {
   if (!info.menuItemId || !String(info.menuItemId).startsWith('ac-c-')) return;
   const containerId = String(info.menuItemId).slice(5);
-  const linkUrl = info.linkUrl;
-  if (linkUrl && containerId) {
-    await adapter.openTab(containerId, linkUrl, tab?.windowId);
+  const targetUrl = info.linkUrl || info.pageUrl || tab?.url;
+  if (targetUrl && containerId) {
+    await adapter.openTab(containerId, targetUrl, tab?.windowId);
   }
 });
 

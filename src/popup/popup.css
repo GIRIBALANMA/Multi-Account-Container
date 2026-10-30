@@ -43,7 +43,7 @@
 }
 
 body {
-  width: 320px;
+  width: 340px;
   background-color: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
@@ -109,7 +109,26 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
+}
+
+.active-tab-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.domain-tag {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--border);
+  padding: 2px 6px;
+  border-radius: 4px;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .meta-label {
@@ -358,11 +377,17 @@ body {
   background: var(--card);
 }
 
+.container-row.is-current {
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(59, 130, 246, 0.2);
+}
+
 .row-left {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1;
 }
 
 .color-dot {
@@ -388,29 +413,68 @@ body {
 .row-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-shrink: 0;
+}
+
+.current-tag {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--accent);
+  background: rgba(59, 130, 246, 0.15);
+  padding: 1px 6px;
+  border-radius: 4px;
 }
 
 .tab-chip {
   font-size: 10px;
   color: var(--text-muted);
-  padding: 1px 5px;
+  padding: 2px 6px;
   border-radius: 4px;
+  background: var(--border);
+  border: none;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.tab-chip:hover {
+  color: var(--text);
+  background: var(--border-focus);
+}
+
+.jump-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.row-action-btn {
+  background: var(--card-hover);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 2px 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.row-action-btn:hover {
+  color: var(--text);
+  border-color: var(--border-focus);
   background: var(--border);
 }
 
-.open-pill {
-  font-size: 13px;
-  color: var(--text-dim);
-  line-height: 1;
-  padding: 2px 4px;
-  border-radius: 3px;
-  transition: color 0.15s ease;
+.open-site-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
-.container-row:hover .open-pill {
-  color: var(--accent);
+.new-tab-btn {
+  font-size: 12px;
+  padding: 1px 5px;
+  line-height: 1.2;
 }
 
 .empty-state {

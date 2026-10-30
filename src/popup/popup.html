@@ -19,15 +19,17 @@
 
   <section id="active-tab-section" class="active-tab-card">
     <div class="active-tab-header">
-      <span class="meta-label">Active Tab</span>
+      <span class="meta-label">Current Tab</span>
       <div class="tab-action-links">
-        <button id="btn-reopen-site" class="link-btn" title="Open this URL in another container">Open in...</button>
-        <button id="btn-move-tab" class="link-btn" title="Move this tab to another container" disabled>Move...</button>
+        <button id="btn-move-tab" class="link-btn" title="Move or assign this tab to another container">Move to...</button>
       </div>
     </div>
-    <div id="active-tab-status" class="status-pill">
-      <span class="status-dot"></span>
-      <span class="status-text">Default (No container)</span>
+    <div class="active-tab-body">
+      <div id="active-tab-status" class="status-pill">
+        <span class="status-dot"></span>
+        <span class="status-text">Default (No container)</span>
+      </div>
+      <span id="active-tab-domain" class="domain-tag"></span>
     </div>
   </section>
 

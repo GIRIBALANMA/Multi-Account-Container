@@ -5,6 +5,7 @@ const api = typeof browser !== 'undefined' ? browser : chrome;
 
 const listEl = document.getElementById('containers-list');
 const activeTabStatusEl = document.getElementById('active-tab-status');
+const activeTabDomainEl = document.getElementById('active-tab-domain');
 const btnOptions = document.getElementById('btn-options');
 const btnShowCreate = document.getElementById('btn-show-create');
 const btnCancelCreate = document.getElementById('btn-cancel-create');
@@ -14,7 +15,6 @@ const inputCreateName = document.getElementById('create-name');
 const selectCreateColor = document.getElementById('create-color');
 const selectCreateIcon = document.getElementById('create-icon');
 const btnMoveTab = document.getElementById('btn-move-tab');
-const btnReopenSite = document.getElementById('btn-reopen-site');
 const actionModal = document.getElementById('action-modal');
 const modalTitle = document.getElementById('modal-title');
 const modalSubtitle = document.getElementById('modal-subtitle');
@@ -25,6 +25,8 @@ const createError = document.getElementById('create-error');
 let currentTab = null;
 let currentContainerId = null;
 let containers = [];
+let currentHost = '';
+let isWebUrl = false;
 
 const COLORS = ['blue', 'cyan', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'grey'];
 const ICONS = ['briefcase', 'cart', 'dollar', 'fingerprint', 'gift', 'vacation', 'tree', 'circle'];
@@ -94,13 +96,25 @@ async function refresh() {
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   currentTab = tab || null;
 
+  isWebUrl = false;
+  currentHost = '';
+  if (currentTab?.url) {
+    try {
+      const u = new URL(currentTab.url);
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        isWebUrl = true;
+        currentHost = u.hostname.replace(/^www\./, '');
+      }
+    } catch {}
+  }
+
   // 2. Get container of active tab
   if (currentTab) {
     const infoRes = await send('tab.info', { tabId: currentTab.id });
     currentContainerId = infoRes?.ok ? infoRes.data?.containerId : null;
   }
 
-  // 3. Get all containers with tab counts
+  // 3. Get all containers with tab counts and tab IDs
   const listRes = await send('containers.list');
   containers = listRes?.ok ? listRes.data?.containers || [] : [];
 
@@ -120,17 +134,23 @@ function render() {
     if (currentContainer) {
       dot.style.backgroundColor = COLOR_MAP[currentContainer.color] || '#3b82f6';
       text.textContent = `${ICON_EMOJI[currentContainer.icon] || '⚪'} ${currentContainer.name}`;
-      btnMoveTab.disabled = false;
     } else {
       text.textContent = 'Unassigned Container';
-      btnMoveTab.disabled = true;
     }
   } else {
     text.textContent = 'Default (No container)';
-    btnMoveTab.disabled = true;
   }
   activeTabStatusEl.appendChild(dot);
   activeTabStatusEl.appendChild(text);
+
+  // Show current site hostname if on web page
+  if (activeTabDomainEl) {
+    activeTabDomainEl.textContent = currentHost || '';
+    activeTabDomainEl.style.display = currentHost ? 'inline-block' : 'none';
+  }
+
+  // Move tab is always enabled as long as there are containers to move between
+  btnMoveTab.disabled = containers.length === 0;
 
   // Containers List
   listEl.textContent = '';
@@ -144,7 +164,7 @@ function render() {
 
   for (const c of containers) {
     const li = document.createElement('li');
-    li.className = 'container-row';
+    li.className = 'container-row' + (c.id === currentContainerId ? ' is-current' : '');
     li.setAttribute('role', 'button');
     li.tabIndex = 0;
 
@@ -161,7 +181,7 @@ function render() {
 
     const nameSpan = document.createElement('span');
     nameSpan.className = 'row-name';
-    nameSpan.textContent = c.name; // R6: strictly textContent
+    nameSpan.textContent = c.name;
 
     left.appendChild(itemDot);
     left.appendChild(iconSpan);
@@ -170,32 +190,85 @@ function render() {
     const right = document.createElement('div');
     right.className = 'row-right';
 
-    if (c.tabCount > 0) {
-      const badge = document.createElement('span');
-      badge.className = 'tab-chip';
-      badge.textContent = `${c.tabCount}`;
-      right.appendChild(badge);
+    // 1. Current Active Container Indicator
+    if (c.id === currentContainerId) {
+      const activeTag = document.createElement('span');
+      activeTag.className = 'current-tag';
+      activeTag.textContent = 'Active';
+      right.appendChild(activeTag);
     }
 
-    const openPill = document.createElement('span');
-    openPill.className = 'open-pill';
-    openPill.textContent = '+';
-    openPill.title = 'Open tab';
-    right.appendChild(openPill);
+    // 2. Open Tab(s) Jump Chip
+    if (c.tabCount > 0) {
+      const jumpChip = document.createElement('button');
+      jumpChip.type = 'button';
+      jumpChip.className = 'tab-chip jump-chip';
+      jumpChip.textContent = `👁 ${c.tabCount}`;
+      jumpChip.title = `Switch to ${c.name} tab`;
+      jumpChip.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (c.tabIds && c.tabIds.length > 0) {
+          await send('tab.focus', { tabId: c.tabIds[0] });
+          window.close();
+        }
+      });
+      right.appendChild(jumpChip);
+    }
+
+    // 3. 1-Click "Open Site in Container" (if currently on a website and not this container)
+    if (isWebUrl && c.id !== currentContainerId) {
+      const openSiteBtn = document.createElement('button');
+      openSiteBtn.type = 'button';
+      openSiteBtn.className = 'row-action-btn open-site-btn';
+      openSiteBtn.textContent = '↗ Open';
+      openSiteBtn.title = `Open ${currentHost} in ${c.name}`;
+      openSiteBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await send('tab.open', { containerId: c.id, url: currentTab.url });
+        window.close();
+      });
+      right.appendChild(openSiteBtn);
+    }
+
+    // 4. "+" New Blank Tab in Container
+    const newTabBtn = document.createElement('button');
+    newTabBtn.type = 'button';
+    newTabBtn.className = 'row-action-btn new-tab-btn';
+    newTabBtn.textContent = '+';
+    newTabBtn.title = `New blank tab in ${c.name}`;
+    newTabBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      await send('tab.open', { containerId: c.id });
+      window.close();
+    });
+    right.appendChild(newTabBtn);
 
     li.appendChild(left);
     li.appendChild(right);
 
-    const onOpen = async () => {
-      await send('tab.open', { containerId: c.id });
+    // Clicking anywhere on the row:
+    // - If has tabs: jump to tab!
+    // - Else if on website: open website!
+    // - Else: open blank tab!
+    const onRowClick = async () => {
+      if (c.id === currentContainerId) {
+        return; // already on this tab
+      }
+      if (c.tabCount > 0 && c.tabIds && c.tabIds.length > 0) {
+        await send('tab.focus', { tabId: c.tabIds[0] });
+      } else if (isWebUrl && currentTab?.url) {
+        await send('tab.open', { containerId: c.id, url: currentTab.url });
+      } else {
+        await send('tab.open', { containerId: c.id });
+      }
       window.close();
     };
 
-    li.addEventListener('click', onOpen);
+    li.addEventListener('click', onRowClick);
     li.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        onOpen();
+        onRowClick();
       }
     });
 
@@ -309,16 +382,19 @@ document.addEventListener('keydown', (e) => {
 btnMoveTab.addEventListener('click', () => {
   if (!currentTab) return;
   const targets = containers.filter((c) => c.id !== currentContainerId);
+  if (targets.length === 0 && !currentContainerId) return;
 
-  const items = [
-    {
-      id: null,
-      name: 'Default (No Container)',
-      color: 'grey',
-      icon: 'circle',
-    },
-    ...targets,
-  ];
+  const items = currentContainerId
+    ? [
+        {
+          id: null,
+          name: 'Default (No Container)',
+          color: 'grey',
+          icon: 'circle',
+        },
+        ...targets,
+      ]
+    : targets;
 
   showContainerPicker({
     title: 'Move Tab to Container',
@@ -326,28 +402,6 @@ btnMoveTab.addEventListener('click', () => {
     items,
     onSelect: async (selected) => {
       await send('tab.move', { tabId: currentTab.id, containerId: selected.id });
-      window.close();
-    },
-  });
-});
-
-btnReopenSite.addEventListener('click', () => {
-  if (!currentTab || !currentTab.url) return;
-  if (containers.length === 0) return;
-
-  let host = '';
-  try {
-    host = new URL(currentTab.url).hostname;
-  } catch {
-    host = currentTab.url;
-  }
-
-  showContainerPicker({
-    title: 'Open in Container',
-    subtitle: `Select container for ${host}:`,
-    items: containers,
-    onSelect: async (selected) => {
-      await send('tab.open', { containerId: selected.id, url: currentTab.url });
       window.close();
     },
   });
