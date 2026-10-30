@@ -1,4 +1,7 @@
 // src/adapters/chromium/observe.js
+//
+// knownHosts is persisted to storage.local so it survives browser restarts.
+// (Previously session-only — wiped on every Brave close.)
 
 const KEY_KNOWNHOSTS = 'ac.knownHosts';
 
@@ -15,7 +18,8 @@ const KEY_KNOWNHOSTS = 'ac.knownHosts';
  */
 export function makeObserver(api, { tabmap, jars, rules, storage }) {
   async function getKnownHostsMap() {
-    const data = await storage.getSession(KEY_KNOWNHOSTS);
+    // Read from local (persisted) — not session
+    const data = await storage.getLocal(KEY_KNOWNHOSTS);
     return { ...(data[KEY_KNOWNHOSTS] || {}) };
   }
 
@@ -79,7 +83,8 @@ export function makeObserver(api, { tabmap, jars, rules, storage }) {
       if (!hosts.includes(host)) {
         hosts.push(host);
         map[cid] = hosts;
-        await storage.setSession({ [KEY_KNOWNHOSTS]: map });
+        // Persist to local so hosts survive browser restarts
+        await storage.setLocal({ [KEY_KNOWNHOSTS]: map });
         await rules.refreshTab(details.tabId);
       }
     },

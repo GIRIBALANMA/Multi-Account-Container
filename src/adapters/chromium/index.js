@@ -1,8 +1,6 @@
 // src/adapters/chromium/index.js
-import { titleFor } from './groups.js';
 
 const KEY_KNOWNHOSTS = 'ac.knownHosts';
-const KEY_RELOADED = 'ac.reloaded';
 
 /**
  * Chromium Isolation Adapter.
@@ -150,79 +148,62 @@ export function makeChromiumAdapter(api, deps) {
 
     /**
      * Browser restart recovery (Section 21.6)
+     * Uses persisted tabmap (local storage) — no title/group heuristics needed.
      */
     async recover() {
-      // 1. Clear previous session rules
+      // 1. Clear previous session DNR rules (session rules are always wiped on restart anyway)
       await rules.removeAll();
 
-      // 2. Query tab groups and match by exact title
-      const containers = await registry.list();
-      const allGroups = await api.tabGroups.query({});
-      const groupMap = {}; // groupId -> containerId
-
-      for (const g of allGroups) {
-        const match = containers.find((c) => titleFor(c) === g.title);
-        if (match) {
-          groupMap[String(g.id)] = match.id;
-          await groups.setGroupMapping(g.id, match.id);
-        }
-      }
-
-      // 3. Query all tabs and bind tabs in mapped groups or matched title
+      // 2. Get all currently open tabs to validate persisted entries
       const allTabs = await api.tabs.query({});
+      const liveTabIds = new Set(allTabs.map((t) => t.id));
+
+      // 3. Prune stale tab entries (tabs that no longer exist after restart)
+      await tabmap.pruneStale(liveTabIds);
+
+      // 4. Load the now-clean persisted map and rebuild DNR rules
+      const persistedMap = await tabmap.all();
       const boundTabIds = [];
 
-      const sData = typeof storage.getLocal === 'function' ? await storage.getLocal('ac.settings') : null;
-      const useTabGroups = sData ? (sData['ac.settings']?.useTabGroups === true) : true;
+      for (const [tabIdStr, cid] of Object.entries(persistedMap)) {
+        const tabId = Number(tabIdStr);
+        if (!liveTabIds.has(tabId)) continue;
 
-      for (const tab of allTabs) {
-        let cid = null;
-
-        // A. Primary: Tab Group match
-        if (tab.groupId && groupMap[String(tab.groupId)]) {
-          cid = groupMap[String(tab.groupId)];
+        // Verify container still exists (user may have deleted it)
+        const container = await registry.get(cid);
+        if (!container) {
+          await tabmap.unbind(tabId);
+          continue;
         }
 
-        // B. Secondary: Tab title prefix match [ContainerName]
-        if (!cid && tab.title) {
-          const match = containers.find((c) => {
-            const prefix = `[${c.name}]`;
-            return tab.title.startsWith(prefix) || tab.title.includes(prefix);
-          });
-          if (match) {
-            cid = match.id;
-            if (useTabGroups && tab.id) {
-              try {
-                await groups.ensureGroup(tab.windowId, match, tab.id);
-              } catch {}
-            }
-          }
-        }
-
-        if (cid) {
-          await tabmap.bind(tab.id, cid);
-          boundTabIds.push(tab.id);
-        }
+        // Rebind (re-hydrates session map entry) and refresh DNR rules
+        await tabmap.bind(tabId, cid);
+        boundTabIds.push(tabId);
       }
 
-      // 4. Rebuild DNR rules for each bound tab
+      // 5. Rebuild DNR rules for all recovered tabs
       for (const tid of boundTabIds) {
         await rules.refreshTab(tid);
       }
 
-      // 5. Reload bound tabs once if needed (restore race mitigation)
-      const data = await storage.getSession(KEY_RELOADED);
-      const reloaded = new Set(data[KEY_RELOADED] || []);
-
+      // 6. Reload tabs that are stuck on about:blank or an error page
+      //    (do NOT reload tabs that already loaded successfully)
       for (const tid of boundTabIds) {
-        if (!reloaded.has(tid)) {
-          try {
+        try {
+          const tab = await api.tabs.get(tid);
+          const url = tab.url || '';
+          const isBlankOrError =
+            url === 'about:blank' ||
+            url === '' ||
+            url.startsWith('chrome-error://') ||
+            url.startsWith('about:neterror');
+          if (isBlankOrError) {
             await api.tabs.reload(tid);
-          } catch {}
-          reloaded.add(tid);
+          }
+        } catch {
+          // tab may have closed between query and now
         }
       }
-      await storage.setSession({ [KEY_RELOADED]: Array.from(reloaded) });
     },
   };
 }

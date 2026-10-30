@@ -20,6 +20,7 @@ function createMockEventEmitter() {
 
 function createMockStorage() {
   const session = {};
+  const local = {};
   return {
     async getSession(k) {
       if (typeof k === 'string') return { [k]: session[k] };
@@ -30,7 +31,17 @@ function createMockStorage() {
     async setSession(obj) {
       Object.assign(session, obj);
     },
+    async getLocal(k) {
+      if (typeof k === 'string') return { [k]: local[k] };
+      const out = {};
+      for (const key of Array.isArray(k) ? k : [k]) out[key] = local[key];
+      return out;
+    },
+    async setLocal(obj) {
+      Object.assign(local, obj);
+    },
     _session: session,
+    _local: local,
   };
 }
 

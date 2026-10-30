@@ -41,7 +41,8 @@ export function makeRules(api, storage, tabmap, jars) {
   }
 
   async function getKnownHosts(cid) {
-    const data = await storage.getSession(KEY_KNOWNHOSTS);
+    // Read from local (persisted) — not session
+    const data = await storage.getLocal(KEY_KNOWNHOSTS);
     const map = data[KEY_KNOWNHOSTS] || {};
     return map[cid] || [];
   }

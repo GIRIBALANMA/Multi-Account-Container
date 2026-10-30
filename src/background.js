@@ -140,15 +140,7 @@ const handlers = {
             await groups.ensureGroup(sender.tab.windowId, containerCheck, sender.tab.id);
           } catch {}
         }
-        // Reload tab once if restored via sessionStorage so it loads with container cookies
-        try {
-          const reloadKey = `ac.restoredReload.${sender.tab.id}`;
-          const rData = await storage.getSession(reloadKey);
-          if (!rData[reloadKey]) {
-            await storage.setSession({ [reloadKey]: true });
-            await api.tabs.reload(sender.tab.id);
-          }
-        } catch {}
+        // No reload here — recovery already handles blank/error tabs on startup
       }
     }
     if (!cid) {
@@ -431,12 +423,16 @@ ensureReady()
   .catch(console.error);
 
 api.runtime?.onStartup?.addListener(() => {
-  ensureReady()
-    .then(initSettings)
-    .then(ensureMainShimRegistered)
-    .then(syncContextMenus)
-    .then(syncUngroupTabs)
-    .catch(console.error);
+  // On browser startup, chrome.storage.session is wiped.
+  // Force ac.ready = false so ensureReady() always runs adapter.recover().
+  storage.setSession({ 'ac.ready': false }).catch(() => {}).finally(() => {
+    ensureReady()
+      .then(initSettings)
+      .then(ensureMainShimRegistered)
+      .then(syncContextMenus)
+      .then(syncUngroupTabs)
+      .catch(console.error);
+  });
 });
 
 api.runtime?.onInstalled?.addListener(async () => {

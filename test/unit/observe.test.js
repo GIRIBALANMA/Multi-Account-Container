@@ -6,6 +6,7 @@ import { CookieJar } from '../../src/adapters/chromium/cookiejar.js';
 
 function createMockStorage() {
   const session = {};
+  const local = {};
   return {
     async getSession(keys) {
       if (typeof keys === 'string') return { [keys]: session[keys] };
@@ -16,7 +17,17 @@ function createMockStorage() {
     async setSession(obj) {
       Object.assign(session, obj);
     },
+    async getLocal(keys) {
+      if (typeof keys === 'string') return { [keys]: local[keys] };
+      const out = {};
+      for (const k of Array.isArray(keys) ? keys : [keys]) out[k] = local[k];
+      return out;
+    },
+    async setLocal(obj) {
+      Object.assign(local, obj);
+    },
     _session: session,
+    _local: local,
   };
 }
 
@@ -111,7 +122,7 @@ test('observer: onBeforeRequest records new host and calls refreshTab', async ()
   });
 
   assert.equal(refreshedTabId, 15);
-  const known = storage._session['ac.knownHosts'];
+  const known = storage._local['ac.knownHosts'];
   assert.deepEqual(known.c_pers, ['newsite.org']);
 
   // Second request to same host does not duplicate or re-trigger refresh
